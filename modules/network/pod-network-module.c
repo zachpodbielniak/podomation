@@ -564,20 +564,6 @@ network_check_params(const gchar  *event_name,
     return TRUE;
 }
 
-/* @url as it may be written to the log: without user and password. */
-static gchar *
-network_url_for_log(const gchar *url)
-{
-    g_autoptr(GUri) uri = NULL;
-
-    if (url == NULL || strchr(url, '@') == NULL)
-        return g_strdup(url);
-    uri = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
-    if (uri == NULL)
-        return g_strdup("(a URL that cannot be read)");
-    return g_uri_to_string_partial(uri, G_URI_HIDE_USERINFO);
-}
-
 /*
  * Build the Authorization header value for the given auth type.
  * Returns a newly-allocated string, or NULL if no auth requested.
@@ -1161,10 +1147,10 @@ network_run(PodNetworkModule *self,
     /* Given up by the engine: nothing is wrong with the server. */
     if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         g_debug("Network: %s %s given up", method,
-                shown = network_url_for_log(url));
+                shown = pod_http_url_for_log(url));
     else
         g_warning("Network: %s %s failed - %s", method,
-                  shown = network_url_for_log(url), error->message);
+                  shown = pod_http_url_for_log(url), error->message);
     return NULL;
 }
 
@@ -1179,7 +1165,7 @@ network_job_message(NetworkJob   *job,
 
     if (msg == NULL)
     {
-        g_autofree gchar *shown = network_url_for_log(url);
+        g_autofree gchar *shown = pod_http_url_for_log(url);
 
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                     "invalid URL '%s'", shown);
@@ -1607,7 +1593,7 @@ http_request_work(NetworkJob    *job,
         return NULL;
 
     {
-        g_autofree gchar *shown = network_url_for_log(job->url);
+        g_autofree gchar *shown = pod_http_url_for_log(job->url);
 
         g_debug("Network: %s %s -> %u", job->method, shown,
                 soup_message_get_status(msg));
@@ -1938,7 +1924,7 @@ upload_work(NetworkJob    *job,
             : POD_HTTP_NO_CREDENTIALS);
     if (msg == NULL)
     {
-        g_autofree gchar *shown = network_url_for_log(job->url);
+        g_autofree gchar *shown = pod_http_url_for_log(job->url);
 
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                     "invalid URL '%s'", shown);
@@ -1957,7 +1943,7 @@ upload_work(NetworkJob    *job,
         return NULL;
 
     {
-        g_autofree gchar *shown = network_url_for_log(job->url);
+        g_autofree gchar *shown = pod_http_url_for_log(job->url);
 
         g_debug("Network: UPLOAD %s -> %u", shown,
                 soup_message_get_status(msg));

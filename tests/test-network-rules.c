@@ -652,6 +652,30 @@ static const Case cases[] = {
 	  FALSE, "GET /to", "X-Signature: s3cr3t", NULL, "edirect" },
 	{ "bad/headers-twice", GET_NAMED "headers: " Q("${POD_TEST_TWICE}") ")",
 	  FALSE, NULL, NULL, NULL, "twice" },
+	/* Each failure's line shows the URL, and none its query. */
+	{ "log/get", "network->http_get(url: "
+	  Q("http://127.0.0.1:1/p?access_token=s3cr3t#s3cr3t") ")",
+	  FALSE, NULL, NULL, NULL, "http://127.0.0.1:1/p?... failed" },
+	{ "log/fragment", "network->http_get(url: "
+	  Q("http://127.0.0.1:1/p#s3cr3t") ")",
+	  FALSE, NULL, NULL, NULL, "http://127.0.0.1:1/p?... failed" },
+	{ "log/download", "network->download(url: "
+	  Q("http://127.0.0.1:1/d?sig=s3cr3t") ", output_path: "
+	  Q("@D@/out") ")", FALSE, NULL, NULL, NULL, "/d?... failed" },
+	{ "log/upload", "network->upload(url: "
+	  Q("http://127.0.0.1:1/u?sig=s3cr3t") ", file_path: " Q("@D@/in")
+	  ")", FALSE, NULL, NULL, NULL, "/u?... failed" },
+	{ "log/oauth2", "network->oauth2_refresh(token_url: "
+	  Q("http://127.0.0.1:1/t?key=s3cr3t") ", client_id: " Q("id")
+	  ", client_secret: " Q("s3cr3t") ", refresh_token: " Q("s3cr3t") ")",
+	  FALSE, NULL, NULL, NULL, "/t?... failed" },
+	{ "log/unreadable", "network->http_get(url: "
+	  Q("http://[nonsense/?access_token=s3cr3t") ")",
+	  FALSE, NULL, NULL, NULL, "cannot be read" },
+	{ "log/redirect-same-server", "network->http_get(url: "
+	  Q("@U@/to?u=/x?code=s3cr3t") ", auth_type: " Q("bearer")
+	  ", auth_value: " Q("s3cr3t") ")", FALSE, "GET /to", NULL, NULL,
+	  "/to?... failed" },
 	{ "redirect/userinfo", "network->http_get(url: "
 	  Q("http://u:s3cr3t@@H@/to?u=@V@/x") ")",
 	  FALSE, "GET /to", NULL, NULL, "edirect" },
@@ -1000,6 +1024,25 @@ test_cursor_encoding(void)
 	run_clear(&run);
 }
 
+/* The error itself, before anything logs it. */
+static void
+test_url_in_error(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *shown = NULL;
+	NetworkJob        job = { 0 };
+
+	job.params = g_variant_ref_sink(g_variant_new_parsed("@a{sv} {}"));
+	g_assert_null(network_job_message(&job, "GET",
+		"nowhere/p?access_token=s3cr3t#s3cr3t", &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_assert_cmpstr(error->message, ==, "invalid URL 'nowhere/p?...'");
+	g_variant_unref(job.params);
+
+	shown = pod_http_url_for_log("u:s3cr3t@host/x");
+	g_assert_null(strstr(shown, "s3cr3t"));
+}
+
 /* With strict interpolation an unset variable keeps the call from going. */
 static void
 test_strict_unset(void)
@@ -1231,6 +1274,7 @@ main(int argc, char **argv)
 	                test_oauth2_encoding);
 	g_test_add_func("/network-rules/encoding/cursor",
 	                test_cursor_encoding);
+	g_test_add_func("/network-rules/url-in-error", test_url_in_error);
 	g_test_add_func("/network-rules/strict-unset", test_strict_unset);
 	g_test_add_func("/network-rules/documented", test_documented);
 	g_test_add_func("/network-rules/trace", test_trace);

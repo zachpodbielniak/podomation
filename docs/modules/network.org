@@ -109,6 +109,14 @@ Nothing is sent, and the log names the argument and not its value, when:
 
 --------------
 
+** URLs in the log
+:PROPERTIES:
+:CUSTOM_ID: urls-in-the-log
+:END:
+A URL in a log line or an error of this module is written without user and password, and without query and fragment: =?...= stands where there was one, so =https://api.example.com/items?access_token=abc= is logged as =https://api.example.com/items?...=. The path is written as it is. For what a verbose trace shows, see [[#trace][Traces]].
+
+--------------
+
 ** While a request is on its way
 :PROPERTIES:
 :CUSTOM_ID: while-on-its-way

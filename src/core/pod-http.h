@@ -120,6 +120,20 @@ gboolean pod_http_redirect_status_is_followable(guint status);
 gchar *pod_http_url_origin(const gchar *url);
 
 /**
+ * pod_http_url_for_log: (skip)
+ * @url: (nullable): a URL, or a relative reference
+ *
+ * @url as it may be written to a log, an error or a trace: without user and
+ * password, and without query and fragment, either of which is shown as
+ * "?..." so that it can be seen there was one. The path is kept; where that
+ * holds a secret, use pod_http_url_origin().
+ *
+ * Returns: (transfer full) (nullable): that, %NULL if @url is %NULL; a fixed
+ *   text in parentheses if @url cannot be read well enough to tell
+ */
+gchar *pod_http_url_for_log(const gchar *url);
+
+/**
  * pod_http_redirect_refusal:
  * @requested_url: (nullable): the URL the request went to
  * @status: the status it was answered with

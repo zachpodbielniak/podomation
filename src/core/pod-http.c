@@ -11,6 +11,7 @@
 #include "pod-error.h"
 
 #include <gio/gio.h>
+#include <string.h>
 
 /**
  * SECTION:pod-http
@@ -121,6 +122,41 @@ pod_http_url_origin(const gchar *url)
         return NULL;
 
     return uri_origin(uri);
+}
+
+gchar *
+pod_http_url_for_log(const gchar *url)
+{
+    g_autoptr(GUri)   uri = NULL;
+    g_autofree gchar *shown = NULL;
+    const gchar      *cut;
+
+    if (url == NULL)
+        return NULL;
+
+    uri = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
+    /* "user:password@host" parses too, as a URI of the scheme "user". */
+    if (uri != NULL &&
+        (g_uri_get_host(uri) != NULL || strchr(url, '@') == NULL))
+    {
+        shown = g_uri_to_string_partial(uri, G_URI_HIDE_USERINFO |
+                                             G_URI_HIDE_QUERY |
+                                             G_URI_HIDE_FRAGMENT);
+        return g_strconcat(shown,
+                           g_uri_get_query(uri) != NULL ||
+                           g_uri_get_fragment(uri) != NULL ? "?..." : "",
+                           NULL);
+    }
+
+    /* A relative reference, as a Location or a Link may be. */
+    if (uri == NULL && strstr(url, "://") == NULL && strchr(url, '@') == NULL)
+    {
+        cut = url + strcspn(url, "?#");
+        shown = g_strndup(url, (gsize)(cut - url));
+        return g_strconcat(shown, *cut != '\0' ? "?..." : "", NULL);
+    }
+
+    return g_strdup("(a URL that cannot be read)");
 }
 
 GError *
