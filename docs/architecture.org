@@ -148,6 +148,56 @@ A source that attaches more later, from its own callbacks --- a read scheduled
 from an accept --- keeps the context =start()= was given and pushes it there
 itself; the socket source does.
 
+**** The engine's thread
+:PROPERTIES:
+:CUSTOM_ID: podengine-thread
+:END:
+The engine has no locks. All of it is for one thread, with one exception:
+="event-fired"= may be emitted on any. A handler with a timeout runs on a
+worker, and so does an event that it raises, also long after the handler was
+given up; a source may read on a thread of its own and fire from there, as the
+=container= module does.
+
+Such an event goes into an inbox, which has a lock, and a source on the
+engine's context takes it over into the queue. So its rules run on the engine's
+thread like those of any other event, one event at a time. The events of one
+thread keep their order. An event the engine's own thread fires comes after
+those that were in the inbox by then. The inbox has no bounds of its own: what
+is in it counts into the 10,000 events and 64 MiB of the queue, and what is
+dropped into =events_dropped=. Up to 1.11.0 the rules could run on the thread
+that fired, beside the engine's.
+
+/Which thread it is:/ the one that last had a part in it. That is who starts it,
+calls =pod_engine_dispatch_filter()=, or iterates its context and gets to a
+source there that fires an event or dispatches one; before any of that, who made
+it. So
+
+- an engine that nobody runs a loop for dispatches an event while it is being
+  fired, as before, when its own thread fires it;
+- an embedder may start the engine on one thread and iterate the context on
+  another. From the first such source on, that thread is the engine's. It must not do both at a time;
+- an event that is fired on any other thread is dispatched once the context is
+  iterated next. If nobody does, it waits.
+
+Who /owns/ the context is not asked. Nobody does while no loop runs, and
+=g_main_context_invoke()= on a worker does for a moment.
+
+/When something goes:/
+
+- a stop, and a reload, first dispatch what is in the inbox as they do what is in
+  the queue. What comes while they do so is dropped, and counted;
+- rules for =on_shutdown= run after that, and what their handlers raise on a worker
+  is dispatched before the sources are stopped, for no longer than
+  =graceful_shutdown_timeout=. Then the inbox is closed;
+- while the rules are being exchanged nothing is taken over. An event whose source
+  the engine no longer listens to, because a reload has replaced it or its pod was
+  removed, is dropped and counted: a statement for any event would run for it
+  otherwise;
+- an emission that is under way on another thread when the engine is freed finds
+  the inbox closed. The signal's closure holds the inbox, and not the engine.
+
+Tests: =tests/test-engine-threads.c=.
+
 **** The handler timeout
 :PROPERTIES:
 :CUSTOM_ID: handler-timeout

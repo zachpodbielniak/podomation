@@ -190,6 +190,9 @@ gboolean pod_engine_start(PodEngine  *self,
  * pod_engine_start_embedded(); afterwards there are already sources
  * attached to the old one.
  *
+ * The engine is for one thread: the one that iterates this context.
+ * "event-fired" may be emitted on any.
+ *
  * Getting this wrong does not degrade, it stops: a handler dispatched
  * with `handler_timeout_seconds` set blocks in a nested #GMainLoop on
  * this context, so an engine whose context nobody iterates never
@@ -659,9 +662,10 @@ guint64 pod_engine_get_ended_pipe_count(PodEngine *self);
  *
  * Events wait here while another is dispatched, 10,000 of them and 64 MiB
  * of their data at most; what is dropped beyond that is counted in
- * #PodEngineStats.events_dropped.
+ * #PodEngineStats.events_dropped. Those that were fired on another thread
+ * than the engine's wait here too, until its context is iterated.
  *
- * Returns: how many events wait for the dispatch in progress to finish
+ * Returns: how many events wait to be dispatched
  */
 guint pod_engine_get_queued_event_count(PodEngine *self);
 

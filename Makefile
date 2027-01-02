@@ -98,6 +98,9 @@ $(OUTDIR)/tests/test-engine-filter: $(TESTDIR)/test-engine-filter.c $(TEST_MOCK_
 $(OUTDIR)/tests/test-engine-wait: $(TESTDIR)/test-engine-wait.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 
+$(OUTDIR)/tests/test-engine-threads: $(TESTDIR)/test-engine-threads.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
+
 $(OUTDIR)/tests/test-engine-flood: $(TESTDIR)/test-engine-flood.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 

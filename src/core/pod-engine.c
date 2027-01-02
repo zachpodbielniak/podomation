@@ -55,6 +55,10 @@ typedef struct _PodDispatch PodDispatch;
 /* What the walker keeps for the event it is working on; see below. */
 typedef struct _PodEventFrame PodEventFrame;
 
+/* Where events fired on other threads wait for the engine's; see "Events of
+ * other threads" below. */
+typedef struct _EngineInbox EngineInbox;
+
 /* Over what other threads may touch: see dispatch_live below. */
 G_LOCK_DEFINE_STATIC(dispatches);
 
@@ -304,14 +308,14 @@ struct _PodEngine
     guint             parking_blocked;
 
     /*
-     * The queue's bounds and its emptying. @main_depth is how deep in main
+     * The queue's emptying; its bounds are in @inbox, which has whatever
+     * other threads fire and the same bounds. @main_depth is how deep in main
      * loops a dispatch on the caller's stack is (PodDispatch has its own):
      * an event that arrives deeper than that comes from a loop one of its
      * handlers waits in, not from the handler.
      */
     gint              main_depth;
-    gsize             queued_bytes;
-    guint64           queue_dropped;     /* since the queue was last empty */
+    EngineInbox      *inbox;             /* (owned); gone once disposed */
     GSource          *drain_source;      /* (owned) (nullable) */
     gboolean          settling;          /* stopping or reloading: no more */
     gboolean          reload_wanted;     /* once the dispatch has finished */
@@ -6145,6 +6149,401 @@ pod_dispatch_undecided(GVariant *event_data)
     dispatch_tell(event_data, TRUE);
 }
 
+/* --- Events of other threads --- */
+
+/*
+ * All of the engine is for one thread, and has no locks. But "event-fired"
+ * is emitted on any: by a handler with a timeout, which runs on a worker, also
+ * long after it was given up, and by a source that reads on a thread of its
+ * own. Such an event goes into the inbox, the only thing here that another
+ * thread may touch besides what `dispatches` guards, and a source on the
+ * engine's context takes it over into the queue.
+ *
+ * Which thread is the engine's: the one that last started it, had an event of
+ * it dispatched, or iterated its context and got to an event there. The
+ * constructing thread is it until then. It is not asked who owns the context, for two reasons. An embedder may
+ * fire an event from outside any loop, before there is one for a start, and
+ * nobody owns the context then. And g_main_context_invoke() of any thread owns
+ * it for a moment if nobody else does. Being dispatched by a source of the
+ * context is different: whoever gets there iterates it, so an embedder that
+ * starts the engine on one thread and runs the loop on another is followed.
+ * A thread taken for a foreign one loses nothing but time: its event is
+ * dispatched when the context is iterated next.
+ *
+ * The signal handler is connected with the inbox and not with the engine.
+ * Disconnecting it does not wait for an emission that has begun on another
+ * thread, and such a one may get here when the engine is gone: the closure
+ * holds a reference to the inbox, which by then is closed.
+ *
+ * The bounds are those of the queue, and count both together.
+ */
+#define POD_QUEUE_MAX_EVENTS (10000u)
+#define POD_QUEUE_MAX_BYTES  ((gsize)64u * 1024u * 1024u)
+
+struct _EngineInbox
+{
+    gint          refs;       /* atomic */
+    PodEngine    *engine;     /* (borrowed), for its own thread; NULL once it
+                               * is disposed */
+
+    GMutex        lock;       /* everything below */
+    GThread      *thread;     /* (owned): the engine's. Kept, so that no later
+                               * thread is given its address. */
+    GMainContext *context;    /* (owned) */
+    GSource      *source;     /* (owned) (nullable): will take them over */
+    GQueue        events;     /* PodQueuedEvent*, in the order they came */
+    guint         n_waiting;  /* here and in the engine's queue */
+    gsize         bytes_waiting;
+    guint64       dropped;    /* since nothing waited last */
+    guint64       uncounted;  /* of those, not in the statistics yet */
+    gboolean      settling;   /* PodEngine.settling */
+    gboolean      closed;     /* stopped for good */
+};
+
+static void on_event_fired_cb(PodEventSource *source,
+                              const gchar    *event_name,
+                              GVariant       *event_data,
+                              gpointer        user_data);
+static void engine_drain(PodEngine *self);
+
+static gsize
+event_data_size(GVariant *event_data)
+{
+    return event_data != NULL ? g_variant_get_size(event_data) : 0;
+}
+
+static PodQueuedEvent *
+queued_event_new(PodEventSource *source,
+                 const gchar    *event_name,
+                 GVariant       *event_data)
+{
+    PodQueuedEvent *q = g_new0(PodQueuedEvent, 1);
+
+    q->source     = g_object_ref(source);
+    q->event_name = g_strdup(event_name);
+    q->event_data = event_data != NULL ? g_variant_ref(event_data) : NULL;
+    return q;
+}
+
+static void
+queued_event_free(PodQueuedEvent *q)
+{
+    g_clear_object(&q->source);
+    g_free(q->event_name);
+    g_clear_pointer(&q->event_data, g_variant_unref);
+    g_free(q);
+}
+
+static EngineInbox *
+inbox_new(PodEngine *engine)
+{
+    EngineInbox *inbox = g_new0(EngineInbox, 1);
+
+    inbox->refs    = 1;
+    inbox->engine  = engine;
+    inbox->thread  = g_thread_ref(g_thread_self());
+    inbox->context = g_main_context_ref(engine->context);
+    g_mutex_init(&inbox->lock);
+    g_queue_init(&inbox->events);
+    return inbox;
+}
+
+static EngineInbox *
+inbox_ref(EngineInbox *inbox)
+{
+    g_atomic_int_inc(&inbox->refs);
+    return inbox;
+}
+
+/* On any thread. It is empty: inbox_close() has been before. */
+static void
+inbox_unref(gpointer data)
+{
+    EngineInbox *inbox = data;
+
+    if (!g_atomic_int_dec_and_test(&inbox->refs))
+        return;
+
+    g_thread_unref(inbox->thread);
+    g_main_context_unref(inbox->context);
+    g_mutex_clear(&inbox->lock);
+    g_free(inbox);
+}
+
+/* With the lock: the calling thread is the engine's from now on. */
+static void
+inbox_adopt_locked(EngineInbox *inbox)
+{
+    if (inbox->thread != g_thread_self())
+    {
+        g_thread_unref(inbox->thread);
+        inbox->thread = g_thread_ref(g_thread_self());
+    }
+}
+
+/* Called by whatever only the engine's thread may call. */
+static void
+engine_adopt_thread(PodEngine *self)
+{
+    g_mutex_lock(&self->inbox->lock);
+    inbox_adopt_locked(self->inbox);
+    g_mutex_unlock(&self->inbox->lock);
+}
+
+/* Whether the calling thread is the engine's; see above. */
+static gboolean
+inbox_is_here(EngineInbox *inbox)
+{
+    GSource  *source = g_main_current_source();
+    gboolean  here;
+
+    g_mutex_lock(&inbox->lock);
+    if (source != NULL && g_source_get_context(source) == inbox->context)
+        inbox_adopt_locked(inbox);
+    here = inbox->thread == g_thread_self();
+    g_mutex_unlock(&inbox->lock);
+    return here;
+}
+
+static void engine_take_inbox(PodEngine *self);
+
+/* On the engine's context: takes over what other threads have fired. */
+static gboolean
+inbox_ready_cb(gpointer data)
+{
+    EngineInbox *inbox = data;
+    PodEngine   *self;
+
+    /* The next one gets a source of its own, if this one has gone by then. */
+    g_mutex_lock(&inbox->lock);
+    if (inbox->source == g_main_current_source())
+        g_clear_pointer(&inbox->source, g_source_unref);
+    g_mutex_unlock(&inbox->lock);
+
+    if (inbox->engine != NULL)
+    {
+        self = g_object_ref(inbox->engine);
+        engine_take_inbox(self);
+        engine_drain(self);
+        g_object_unref(self);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+/*
+ * inbox_put:
+ *
+ * Puts @q (owned) at the end of @queue, which is the inbox's or, on the
+ * engine's thread, the engine's. It is dropped when too much waits, or nothing
+ * more will be dispatched.
+ */
+static void
+inbox_put(EngineInbox    *inbox,
+          GQueue         *queue,
+          PodQueuedEvent *q)
+{
+    gsize    size  = event_data_size(q->event_data);
+    gboolean first = FALSE;
+    gboolean over;
+    gboolean refused;
+
+    g_mutex_lock(&inbox->lock);
+    over    = inbox->closed || inbox->settling;
+    refused = over || inbox->n_waiting >= POD_QUEUE_MAX_EVENTS ||
+              (inbox->n_waiting > 0 &&
+               inbox->bytes_waiting + size > POD_QUEUE_MAX_BYTES);
+    if (refused)
+    {
+        inbox->uncounted++;
+        first = inbox->dropped++ == 0;
+    }
+    else
+    {
+        g_queue_push_tail(queue, q);
+        inbox->n_waiting++;
+        inbox->bytes_waiting += size;
+        if (queue == &inbox->events && inbox->source == NULL)
+        {
+            inbox->source = g_idle_source_new();
+            g_source_set_priority(inbox->source, G_PRIORITY_DEFAULT);
+            g_source_set_callback(inbox->source, inbox_ready_cb,
+                                  inbox_ref(inbox), inbox_unref);
+            g_source_set_static_name(inbox->source, "pod-engine-inbox");
+            g_source_attach(inbox->source, inbox->context);
+        }
+    }
+    g_mutex_unlock(&inbox->lock);
+
+    /* Not under the lock: who writes the log may fire an event for it. */
+    if (first)
+        g_warning("pod-engine: '%s' is dropped, and so are the events "
+                  "after it: %s", q->event_name,
+                  over ? "the engine is stopping or reloading"
+                       : "they arrive faster than their handlers finish, "
+                         "and too many wait already");
+    if (refused)
+        queued_event_free(q);
+}
+
+/* One that has waited, here or in the queue, is about to be dispatched, or
+ * is dropped after all. */
+static void
+inbox_forget(EngineInbox    *inbox,
+             PodQueuedEvent *q,
+             gboolean        drop)
+{
+    guint64 dropped = 0;
+
+    g_mutex_lock(&inbox->lock);
+    inbox->n_waiting--;
+    inbox->bytes_waiting -= event_data_size(q->event_data);
+    if (drop)
+        inbox->uncounted++;
+    if (inbox->n_waiting == 0)
+    {
+        dropped = inbox->dropped;
+        inbox->dropped = 0;
+    }
+    g_mutex_unlock(&inbox->lock);
+
+    if (dropped > 0)
+        g_message("pod-engine: the queue is empty again; %" G_GUINT64_FORMAT
+                  " event(s) were dropped", dropped);
+}
+
+static guint
+engine_n_waiting(PodEngine *self)
+{
+    guint n;
+
+    g_mutex_lock(&self->inbox->lock);
+    n = self->inbox->n_waiting;
+    g_mutex_unlock(&self->inbox->lock);
+    return n;
+}
+
+/* Brings the statistics up to date: another thread cannot. */
+static void
+engine_count_dropped(PodEngine *self)
+{
+    guint64 n;
+
+    if (self->inbox == NULL)
+        return;
+    g_mutex_lock(&self->inbox->lock);
+    n = self->inbox->uncounted;
+    self->inbox->uncounted = 0;
+    g_mutex_unlock(&self->inbox->lock);
+    self->stats->events_dropped += n;
+}
+
+/* From here on, or no longer, what is fired outside a handler is dropped. */
+static void
+engine_set_settling(PodEngine *self,
+                    gboolean   settling)
+{
+    self->settling = settling;
+    g_mutex_lock(&self->inbox->lock);
+    self->inbox->settling = settling;
+    g_mutex_unlock(&self->inbox->lock);
+}
+
+/* The same for good. What is in the inbox stays there. */
+static void
+engine_close_inbox(PodEngine *self)
+{
+    g_mutex_lock(&self->inbox->lock);
+    self->inbox->closed = TRUE;
+    g_mutex_unlock(&self->inbox->lock);
+}
+
+static void
+engine_listen(PodEngine *self,
+              PodModule *source)
+{
+    g_signal_connect_data(source, "event-fired",
+                          G_CALLBACK(on_event_fired_cb),
+                          inbox_ref(self->inbox),
+                          (GClosureNotify)(GCallback)inbox_unref, 0);
+}
+
+static void
+engine_unlisten(PodEngine *self,
+                PodModule *source)
+{
+    g_signal_handlers_disconnect_by_func(source, on_event_fired_cb,
+                                         self->inbox);
+}
+
+/*
+ * engine_take_inbox:
+ *
+ * Moves what other threads have fired to the end of the queue. That is done
+ * before an event of this thread is put there, so what came first is first.
+ *
+ * One whose source the engine no longer listens to is dropped. Its pod has
+ * been removed, or a reload has put other rules in the place of its own, and
+ * a statement for any event would be run for it. So while rules are being
+ * exchanged, all stay where they are until that is known.
+ */
+static void
+engine_take_inbox(PodEngine *self)
+{
+    GQueue          taken = G_QUEUE_INIT;
+    PodQueuedEvent *q;
+
+    if (self->reloading)
+        return;
+
+    g_mutex_lock(&self->inbox->lock);
+    taken = self->inbox->events;
+    g_queue_init(&self->inbox->events);
+    g_mutex_unlock(&self->inbox->lock);
+
+    while ((q = g_queue_pop_head(&taken)) != NULL)
+    {
+        if (g_signal_handler_find(q->source,
+                                  G_SIGNAL_MATCH_FUNC | G_SIGNAL_MATCH_DATA,
+                                  0, 0, NULL, on_event_fired_cb,
+                                  self->inbox) != 0)
+        {
+            g_queue_push_tail(self->queued_events, q);
+            continue;
+        }
+        g_debug("pod-engine: dropping '%s', whose source is gone",
+                q->event_name);
+        inbox_forget(self->inbox, q, TRUE);
+        queued_event_free(q);
+    }
+}
+
+/* When the engine is disposed. */
+static void
+engine_drop_inbox(PodEngine *self)
+{
+    EngineInbox    *inbox  = (EngineInbox *)g_steal_pointer(&self->inbox);
+    GSource        *source;
+    GQueue          left;
+
+    if (inbox == NULL)
+        return;
+
+    g_mutex_lock(&inbox->lock);
+    inbox->closed = TRUE;
+    source = (GSource *)g_steal_pointer(&inbox->source);
+    left = inbox->events;
+    g_queue_init(&inbox->events);
+    g_mutex_unlock(&inbox->lock);
+
+    /* Only this thread looks at it. */
+    inbox->engine = NULL;
+    g_clear_pointer(&source, pod_engine_destroy_source);
+    g_queue_clear_full(&left, (GDestroyNotify)queued_event_free);
+    inbox_unref(inbox);
+}
+
+/* --- The dispatches' stacks --- */
+
 /* A stack: a kept one, or a new mapping with its guard. NULL when the
  * address space or a limit refuses. */
 static guchar *
@@ -6267,6 +6666,7 @@ dispatch_switch_in(PodDispatch *d)
 {
     void *save = NULL;
 
+    engine_adopt_thread(d->engine);
     if (!d->started)
     {
         getcontext(&d->context);
@@ -6322,29 +6722,10 @@ dispatch_park(PodDispatch *d)
 }
 
 /*
- * What may wait behind a dispatch. A source that is faster than the
- * handlers behind it for good has to lose events somewhere, and here is
- * where it is said.
- */
-#define POD_QUEUE_MAX_EVENTS (10000u)
-#define POD_QUEUE_MAX_BYTES  ((gsize)64u * 1024u * 1024u)
-
-static void
-queued_event_free(PodQueuedEvent *q)
-{
-    g_clear_object(&q->source);
-    g_free(q->event_name);
-    g_clear_pointer(&q->event_data, g_variant_unref);
-    g_free(q);
-}
-
-/*
  * After @d has run until it finished or parked: a finished one is let go,
  * and the next queued events dispatched. The caller holds a reference to
  * @self.
  */
-static void engine_drain(PodEngine *self);
-
 static void
 engine_dispatch_settled(PodEngine   *self,
                         PodDispatch *d)
@@ -6420,45 +6801,16 @@ engine_dispatch_now(PodEngine      *self,
     }
 }
 
-static gsize
-event_data_size(GVariant *event_data)
-{
-    return event_data != NULL ? g_variant_get_size(event_data) : 0;
-}
-
 /* An event that has to wait for the dispatch in progress, or for those
- * that already wait. Dropped when too much waits, or nothing more will be
- * dispatched. */
+ * that already wait. */
 static void
 engine_queue_event(PodEngine      *self,
                    PodEventSource *source,
                    const gchar    *event_name,
                    GVariant       *event_data)
 {
-    PodQueuedEvent *q;
-    gsize           size  = event_data_size(event_data);
-    guint           count = g_queue_get_length(self->queued_events);
-
-    if (self->settling || count >= POD_QUEUE_MAX_EVENTS ||
-        (count > 0 && self->queued_bytes + size > POD_QUEUE_MAX_BYTES))
-    {
-        self->stats->events_dropped++;
-        if (self->queue_dropped++ == 0)
-            g_warning("pod-engine: '%s' is dropped, and so are the events "
-                      "after it: %s", event_name,
-                      self->settling
-                      ? "the engine is stopping or reloading"
-                      : "they arrive faster than their handlers finish, "
-                        "and too many wait already");
-        return;
-    }
-
-    q = g_new0(PodQueuedEvent, 1);
-    q->source     = g_object_ref(source);
-    q->event_name = g_strdup(event_name);
-    q->event_data = event_data != NULL ? g_variant_ref(event_data) : NULL;
-    g_queue_push_tail(self->queued_events, q);
-    self->queued_bytes += size;
+    inbox_put(self->inbox, self->queued_events,
+              queued_event_new(source, event_name, event_data));
 }
 
 static PodQueuedEvent *
@@ -6467,14 +6819,7 @@ engine_unqueue_event(PodEngine *self)
     PodQueuedEvent *q = g_queue_pop_head(self->queued_events);
 
     if (q != NULL)
-        self->queued_bytes -= event_data_size(q->event_data);
-
-    if (g_queue_is_empty(self->queued_events) && self->queue_dropped > 0)
-    {
-        g_message("pod-engine: the queue is empty again; %" G_GUINT64_FORMAT
-                  " event(s) were dropped", self->queue_dropped);
-        self->queue_dropped = 0;
-    }
+        inbox_forget(self->inbox, q, FALSE);
     return q;
 }
 
@@ -6536,6 +6881,7 @@ engine_drain(PodEngine *self)
 
     if (engine_events_wait(self))
         return;
+    engine_take_inbox(self);
 
     if (self->state == POD_ENGINE_STATE_STOPPED)
     {
@@ -6544,6 +6890,7 @@ engine_drain(PodEngine *self)
         {
             g_debug("pod-engine: dropping '%s', queued behind another "
                     "event, because the engine has stopped", q->event_name);
+            self->stats->events_dropped++;
             queued_event_free(q);
         }
         return;
@@ -6574,12 +6921,14 @@ engine_drain_in_place(PodEngine *self)
     PodQueuedEvent *q;
 
     g_clear_pointer(&self->drain_source, pod_engine_destroy_source);
+    engine_take_inbox(self);
     deadline = g_get_monotonic_time() +
         (gint64)self->config->graceful_shutdown_timeout * G_USEC_PER_SEC;
 
     while (!engine_events_wait(self) &&
            (q = engine_unqueue_event(self)) != NULL)
     {
+        /* What its worker raises is taken over while it is waited for. */
         if (self->state != POD_ENGINE_STATE_STOPPED &&
             g_get_monotonic_time() < deadline)
             engine_dispatch_now(self, q->source, q->event_name,
@@ -6601,9 +6950,10 @@ engine_drain_in_place(PodEngine *self)
 /*
  * on_event_fired_cb:
  *
- * Signal handler connected to each PodEventSource's "event-fired" signal.
- * Picks the stack the event is dispatched on (see "Dispatches that can
- * park" above): nested, on this one, when a handler of a live dispatch
+ * Signal handler connected to each PodEventSource's "event-fired" signal,
+ * on whichever thread emits it. On any but the engine's the event goes to the
+ * inbox. On that one this picks the stack the event is dispatched on (see
+ * "Dispatches that can park" above): nested, on this one, when a handler of a live dispatch
  * raised it; queued when it has to wait, or others already do; on a new
  * stack of its own otherwise.
  */
@@ -6613,7 +6963,19 @@ on_event_fired_cb(PodEventSource *source,
                   GVariant       *event_data,
                   gpointer        user_data)
 {
-    PodEngine *self = POD_ENGINE(user_data);
+    EngineInbox *inbox = user_data;
+    PodEngine   *self;
+
+    if (!inbox_is_here(inbox))
+    {
+        inbox_put(inbox, &inbox->events,
+                  queued_event_new(source, event_name, event_data));
+        return;
+    }
+
+    self = inbox->engine;
+    if (self == NULL)
+        return;
 
     if (engine_in_handler(self))
     {
@@ -6621,8 +6983,10 @@ on_event_fired_cb(PodEventSource *source,
         return;
     }
 
+    engine_take_inbox(self);
     if (engine_events_wait(self) || !g_queue_is_empty(self->queued_events))
     {
+        /* What was taken over just now is followed by inbox_ready_cb(). */
         engine_queue_event(self, source, event_name, event_data);
         return;
     }
@@ -6969,7 +7333,7 @@ engine_settle(PodEngine *self)
     guint        i;
 
     self->parking_blocked++;
-    self->settling = TRUE;
+    engine_set_settling(self, TRUE);
 
     /* All of them first: one that unwinds may run another in a loop. */
     for (i = 0; i < self->live->len; i++)
@@ -6991,7 +7355,7 @@ engine_settle(PodEngine *self)
     }
 
     engine_drain_in_place(self);
-    self->settling = FALSE;
+    engine_set_settling(self, FALSE);
 }
 
 /* --- Filters --- */
@@ -7432,7 +7796,7 @@ pod_engine_is_dispatching_here(PodEngine *self)
 {
     g_return_val_if_fail(POD_IS_ENGINE(self), FALSE);
 
-    return engine_in_handler(self);
+    return inbox_is_here(self->inbox) && engine_in_handler(self);
 }
 
 gboolean
@@ -7448,7 +7812,7 @@ pod_engine_get_queued_event_count(PodEngine *self)
 {
     g_return_val_if_fail(POD_IS_ENGINE(self), 0);
 
-    return g_queue_get_length(self->queued_events);
+    return engine_n_waiting(self);
 }
 
 /**
@@ -7602,6 +7966,7 @@ pod_engine_dispose(GObject *object)
                           (GDestroyNotify)queued_event_free);
         self->queued_events = NULL;
     }
+    engine_drop_inbox(self);
     if (self->resume_destroy != NULL)
         self->resume_destroy(self->resume_data);
     self->resume_func    = NULL;
@@ -7895,6 +8260,7 @@ pod_engine_init(PodEngine *self)
      * that only shows up once somebody embeds.
      */
     self->context        = g_main_context_ref_thread_default();
+    self->inbox          = inbox_new(self);
 
     self->main_loop      = NULL;
     self->state          = POD_ENGINE_STATE_IDLE;
@@ -7955,6 +8321,12 @@ pod_engine_set_main_context(PodEngine    *self,
 
     g_clear_pointer(&self->context, g_main_context_unref);
     self->context = g_main_context_ref(context);
+
+    /* What another thread fires from now on is taken over there. */
+    g_mutex_lock(&self->inbox->lock);
+    g_clear_pointer(&self->inbox->context, g_main_context_unref);
+    self->inbox->context = g_main_context_ref(context);
+    g_mutex_unlock(&self->inbox->lock);
 }
 
 GMainContext *
@@ -8751,10 +9123,7 @@ engine_start_pods(PodEngine *self,
         }
 
         /* Connect event dispatch */
-        g_signal_connect(source,
-                         "event-fired",
-                         G_CALLBACK(on_event_fired_cb),
-                         self);
+        engine_listen(self, source);
     }
 
     g_main_context_pop_thread_default(context);
@@ -9946,8 +10315,7 @@ pod_engine_remove_pod(PodEngine   *self,
         if (POD_IS_EVENT_SOURCE(source))
             pod_event_source_stop(POD_EVENT_SOURCE(source));
 
-        g_signal_handlers_disconnect_by_func(
-            source, G_CALLBACK(on_event_fired_cb), self);
+        engine_unlisten(self, source);
 
         pod_module_deactivate(source);
 
@@ -10026,6 +10394,8 @@ pod_engine_setup(PodEngine  *self,
         }
     }
 
+    engine_adopt_thread(self);
+
     /* Transition to RUNNING; a stop before this one blocked parking. */
     self->parking_blocked = 0;
     pod_engine_set_state(self, POD_ENGINE_STATE_RUNNING);
@@ -10101,10 +10471,7 @@ pod_engine_setup(PodEngine  *self,
         }
 
         /* Connect event-fired signal to our dispatch handler */
-        g_signal_connect(source,
-                         "event-fired",
-                         G_CALLBACK(on_event_fired_cb),
-                         self);
+        engine_listen(self, source);
     }
 
     g_main_context_pop_thread_default(self->context);
@@ -10280,6 +10647,11 @@ pod_engine_stop(PodEngine *self)
             d->aborting = TRUE;
     }
 
+    /* What handlers of those have raised on a worker, and events of the
+     * hooks that came behind it, are the last. */
+    engine_drain_in_place(self);
+    engine_close_inbox(self);
+
     /* Cancel recovery timers before stopping sources — prevents timer
      * callbacks from firing during or after shutdown. Removal destroys
      * each source, so emptying the table is the cancellation. */
@@ -10307,12 +10679,13 @@ pod_engine_stop(PodEngine *self)
             continue;
 
         /* Disconnect our event handler before stopping */
-        g_signal_handlers_disconnect_by_func(source,
-                                              on_event_fired_cb,
-                                              self);
+        engine_unlisten(self, source);
 
         pod_event_source_stop(POD_EVENT_SOURCE(source));
     }
+
+    /* For none of them now: counts what was fired too late. */
+    engine_take_inbox(self);
 
     /* Deactivate all modules */
     pod_module_manager_deactivate_all(self->module_manager);
@@ -10363,8 +10736,7 @@ engine_rules_retire(PodEngine   *self,
         if (source == NULL || !POD_IS_EVENT_SOURCE(source))
             continue;
 
-        g_signal_handlers_disconnect_by_func(source, on_event_fired_cb,
-                                             self);
+        engine_unlisten(self, source);
         pod_event_source_stop(POD_EVENT_SOURCE(source));
     }
 
@@ -10541,6 +10913,8 @@ const PodEngineStats *
 pod_engine_get_stats(PodEngine *self)
 {
     g_return_val_if_fail(POD_IS_ENGINE(self), NULL);
+
+    engine_count_dropped(self);
     return self->stats;
 }
 
@@ -10548,6 +10922,7 @@ void
 pod_engine_reset_stats(PodEngine *self)
 {
     g_return_if_fail(POD_IS_ENGINE(self));
+    engine_count_dropped(self);
     pod_engine_stats_reset(self->stats);
     self->ended_pipes = 0;
 }

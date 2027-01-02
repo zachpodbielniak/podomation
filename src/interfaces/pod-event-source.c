@@ -40,6 +40,10 @@ pod_event_source_default_init(PodEventSourceInterface *iface)
      * Emitted when this event source fires an event. Handlers connected
      * to this signal inspect @event_name and @event_data to determine
      * what action to take.
+     *
+     * It may be emitted on any thread. The engine dispatches the event on
+     * its own: at once if that is the thread, and when its main context is
+     * iterated next if it is not.
      */
     g_signal_new("event-fired",
                  G_TYPE_FROM_INTERFACE(iface),

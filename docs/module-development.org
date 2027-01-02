@@ -549,6 +549,8 @@ The signal carries:
 - =event_name= (=const gchar *=): the event name (must match one from =get_supported_events=)
 - =event_data= (=GVariant *=, nullable): the event payload
 
+It may be emitted on any thread: the engine dispatches the event on its own (see [[file:architecture.org::#podengine-thread][The engine's thread]]). An event that is fired on another thread has not been dispatched when the emission returns.
+
 *** PodEventHandler
 :PROPERTIES:
 :CUSTOM_ID: podeventhandler
