@@ -52,7 +52,9 @@ backup->on_pool_state_change
 
 The wrapper shells out to =ssh(1)=, so =~/.ssh/config= is honoured --- host
 aliases, =ProxyJump=, =IdentityFile= and agent forwarding all behave exactly as
-they do from a terminal. Pass whatever you would type after =ssh=.
+they do from a terminal. Pass the destination name you would type after =ssh=.
+
+=host= and =user= are each passed to =ssh(1)= as part of one argument, the destination, after =--=. Neither is read as an option or as shell syntax, so put ssh options in =~/.ssh/config=, not in =host=.
 
 *Authentication must be non-interactive.* =BatchMode=yes= is forced on, because
 a password prompt in a handler would block the engine main loop and stop

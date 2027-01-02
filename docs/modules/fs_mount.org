@@ -35,7 +35,7 @@ pod remote = fs_mount->new("*", "nas-backup");
 :END:
 =host= applies to the *handler actions* --- =mount=, =unmount=,
 =lazy_unmount=, =force_unmount=, =remount=, =bind_mount=. Those are sent to
-that machine over =ssh(1)=:
+that machine over =ssh(1)=. The =host= and =user= are each passed to =ssh(1)= as part of one argument, the destination, after =--=. Neither is read as an option or as shell syntax, so put ssh options in =~/.ssh/config=, not in =host=.
 
 #+begin_example
 pod remote = fs_mount->new("*", "nas-backup");

@@ -13,6 +13,7 @@
  */
 
 #include <podomation.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -33,6 +34,59 @@ test_remote_describe(void)
     g_assert_cmpstr(pod_remote_describe(NULL), ==, "local");
     g_assert_cmpstr(pod_remote_describe(""), ==, "local");
     g_assert_cmpstr(pod_remote_describe("nas-backup"), ==, "nas-backup");
+}
+
+/* ------------------------------------------------------------------ */
+/* Expected ssh arguments                                              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The arguments after "ssh": the fixed options, the port if any, "--",
+ * the destination and the remote command.
+ */
+static gchar **
+expected_ssh_args(guint        port,
+                  const gchar *destination,
+                  const gchar *command)
+{
+    GPtrArray *args;
+
+    args = g_ptr_array_new();
+    g_ptr_array_add(args, g_strdup("-o"));
+    g_ptr_array_add(args, g_strdup("BatchMode=yes"));
+    g_ptr_array_add(args, g_strdup("-o"));
+    g_ptr_array_add(args, g_strdup_printf("ConnectTimeout=%d",
+                                          POD_REMOTE_CONNECT_TIMEOUT_S));
+    if (port != 0)
+    {
+        g_ptr_array_add(args, g_strdup("-p"));
+        g_ptr_array_add(args, g_strdup_printf("%u", port));
+    }
+    g_ptr_array_add(args, g_strdup("--"));
+    g_ptr_array_add(args, g_strdup(destination));
+    g_ptr_array_add(args, g_strdup(command));
+    g_ptr_array_add(args, NULL);
+
+    return (gchar **)g_ptr_array_free(args, FALSE);
+}
+
+/* Parse @line as a shell would split it and compare every word. */
+static void
+assert_command_line(const gchar *line,
+                    guint        port,
+                    const gchar *destination,
+                    const gchar *command)
+{
+    g_auto(GStrv) argv = NULL;
+    g_auto(GStrv) expected = NULL;
+    g_autoptr(GError) error = NULL;
+
+    g_shell_parse_argv(line, NULL, &argv, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(argv[0], ==, "ssh");
+
+    expected = expected_ssh_args(port, destination, command);
+    g_assert_cmpstrv(argv + 1, expected);
 }
 
 /* ------------------------------------------------------------------ */
@@ -61,15 +115,11 @@ test_remote_command_line_basic(void)
 
     out = pod_remote_command_line("nas-backup", NULL, 0, "zpool status tank");
 
-    g_assert_nonnull(strstr(out, "ssh "));
-    g_assert_nonnull(strstr(out, "nas-backup"));
-    /* Never prompt: a password prompt would hang the engine main loop. */
-    g_assert_nonnull(strstr(out, "BatchMode=yes"));
-    g_assert_nonnull(strstr(out, "ConnectTimeout="));
-    /* The command travels as one quoted word. */
-    g_assert_nonnull(strstr(out, "'zpool status tank'"));
-    /* No user given, so no user@ prefix. */
-    g_assert_null(strstr(out, "@nas-backup"));
+    /*
+     * BatchMode: a password prompt would hang the engine main loop. The
+     * command travels as one word, and with no user there is no user@.
+     */
+    assert_command_line(out, 0, "nas-backup", "zpool status tank");
 
     g_free(out);
 }
@@ -82,8 +132,7 @@ test_remote_command_line_user_and_port(void)
     out = pod_remote_command_line("nas-helsinki", "root", 2222,
                                   "zpool scrub tank");
 
-    g_assert_nonnull(strstr(out, "root@nas-helsinki"));
-    g_assert_nonnull(strstr(out, "-p 2222"));
+    assert_command_line(out, 2222, "root@nas-helsinki", "zpool scrub tank");
 
     g_free(out);
 }
@@ -99,7 +148,7 @@ test_remote_command_line_quotes_shell_metachars(void)
 
     out = pod_remote_command_line("h", NULL, 0, "zfs list | wc -l");
 
-    g_assert_nonnull(strstr(out, "'zfs list | wc -l'"));
+    assert_command_line(out, 0, "h", "zfs list | wc -l");
 
     g_free(out);
 }
@@ -143,7 +192,8 @@ test_remote_argv_wraps(void)
     g_assert_cmpuint(n, >, 3);
     g_assert_nonnull(strstr(out[n - 1], "/usr/bin/mount"));
     g_assert_nonnull(strstr(out[n - 1], "/dev/sdb1"));
-    g_assert_cmpstr(out[n - 2], ==, "--");
+    g_assert_cmpstr(out[n - 2], ==, "root@nas-helsinki");
+    g_assert_cmpstr(out[n - 3], ==, "--");
 
     g_strfreev(out);
 }
@@ -165,6 +215,126 @@ test_remote_argv_quotes_spaces(void)
     g_assert_nonnull(strstr(out[n - 1], "'/mnt/my disk'"));
 
     g_strfreev(out);
+}
+
+/* ------------------------------------------------------------------ */
+/* Hostile hosts and users                                             */
+/*                                                                     */
+/* fs_zfs and fs_btrfs give the command line to /bin/sh -c on the      */
+/* local machine, so nothing in a host or user may reach that shell as */
+/* syntax, or reach ssh as an option.                                  */
+/* ------------------------------------------------------------------ */
+
+typedef struct
+{
+    const gchar *name;
+    const gchar *host;
+    const gchar *user;
+    guint        port;
+    const gchar *command;
+    const gchar *destination;
+} RemoteCase;
+
+#define REMOTE_CMD "zpool status tank"
+
+/* Each hostile string once as the host and once as the user. */
+#define HOSTILE(name, str) \
+    { "host-" name, str, NULL, 0, REMOTE_CMD, str }, \
+    { "user-" name, "nas", str, 0, REMOTE_CMD, str "@nas" }
+
+static const RemoteCase remote_cases[] = {
+    HOSTILE("semicolon", "nas; touch PWNED #"),
+    HOSTILE("substitution", "nas$(touch PWNED)"),
+    HOSTILE("backticks", "nas`touch PWNED`"),
+    HOSTILE("single-quote", "o'nas; touch PWNED"),
+    HOSTILE("space", "my nas"),
+    HOSTILE("dash", "-oProxyCommand=touch PWNED"),
+    HOSTILE("dash-one-word", "-oProxyCommand=id"),
+    { "ordinary", "nas", NULL, 0, REMOTE_CMD, "nas" },
+    { "user-and-port", "nas", "root", 2222, REMOTE_CMD, "root@nas" },
+    { "pipe", "nas", NULL, 0, "zfs list | wc -l", "nas" }
+};
+
+/*
+ * Run the command line through a real /bin/sh with a fake ssh first on
+ * PATH, and check what that ssh was given and that nothing else ran.
+ */
+static void
+test_remote_command_line_through_shell(gconstpointer data)
+{
+    const RemoteCase *c = (const RemoteCase *)data;
+    g_autoptr(GError) error = NULL;
+    g_autofree gchar *dir = NULL;
+    g_autofree gchar *ssh = NULL;
+    g_autofree gchar *args_file = NULL;
+    g_autofree gchar *pwned = NULL;
+    g_autofree gchar *path = NULL;
+    g_autofree gchar *line = NULL;
+    g_autofree gchar *got = NULL;
+    g_autofree gchar *joined = NULL;
+    g_autofree gchar *want = NULL;
+    g_auto(GStrv) envp = NULL;
+    g_auto(GStrv) expected = NULL;
+    gchar *argv[] = { (gchar *)"/bin/sh", (gchar *)"-c", NULL, NULL };
+    gint status;
+
+    dir = g_dir_make_tmp("pod-remote-XXXXXX", &error);
+    g_assert_no_error(error);
+    ssh = g_build_filename(dir, "ssh", NULL);
+    args_file = g_build_filename(dir, "args", NULL);
+    pwned = g_build_filename(dir, "PWNED", NULL);
+
+    g_file_set_contents(ssh,
+                        "#!/bin/sh\n"
+                        "printf '%s\\n' \"$@\" > \"$SSH_ARGS_FILE\"\n",
+                        -1, &error);
+    g_assert_no_error(error);
+    g_assert_cmpint(g_chmod(ssh, 0700), ==, 0);
+
+    path = g_strdup_printf("%s:%s", dir, g_getenv("PATH"));
+    envp = g_get_environ();
+    envp = g_environ_setenv(envp, "PATH", path, TRUE);
+    envp = g_environ_setenv(envp, "SSH_ARGS_FILE", args_file, TRUE);
+
+    line = pod_remote_command_line(c->host, c->user, c->port, c->command);
+    argv[2] = line;
+
+    g_spawn_sync(dir, argv, envp, G_SPAWN_DEFAULT, NULL, NULL,
+                 NULL, NULL, &status, &error);
+    g_assert_no_error(error);
+
+    g_assert_false(g_file_test(pwned, G_FILE_TEST_EXISTS));
+    g_spawn_check_wait_status(status, &error);
+    g_assert_no_error(error);
+
+    g_file_get_contents(args_file, &got, NULL, &error);
+    g_assert_no_error(error);
+
+    expected = expected_ssh_args(c->port, c->destination, c->command);
+    joined = g_strjoinv("\n", expected);
+    want = g_strconcat(joined, "\n", NULL);
+    g_assert_cmpstr(got, ==, want);
+
+    g_unlink(args_file);
+    g_unlink(ssh);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/* The same cases through the argv form, which goes to exec unquoted. */
+static void
+test_remote_argv_exact(gconstpointer data)
+{
+    const RemoteCase *c = (const RemoteCase *)data;
+    static const gchar *const local[] = { "/usr/bin/mount", "/mnt/x", NULL };
+    g_auto(GStrv) out = NULL;
+    g_auto(GStrv) expected = NULL;
+
+    out = pod_remote_argv(c->host, c->user, c->port, local);
+
+    g_assert_cmpstr(out[0], ==, "ssh");
+    expected = expected_ssh_args(c->port, c->destination,
+                                 "'/usr/bin/mount' '/mnt/x'");
+    g_assert_cmpstrv(out + 1, expected);
 }
 
 /* ------------------------------------------------------------------ */
@@ -325,7 +495,23 @@ test_params_has(void)
 int
 main(int argc, char *argv[])
 {
+    gsize i;
+
     g_test_init(&argc, &argv, NULL);
+
+    for (i = 0; i < G_N_ELEMENTS(remote_cases); i++)
+    {
+        g_autofree gchar *line_path = NULL;
+        g_autofree gchar *argv_path = NULL;
+
+        line_path = g_strdup_printf("/remote/shell/%s", remote_cases[i].name);
+        argv_path = g_strdup_printf("/remote/argv-exact/%s",
+                                    remote_cases[i].name);
+        g_test_add_data_func(line_path, &remote_cases[i],
+                             test_remote_command_line_through_shell);
+        g_test_add_data_func(argv_path, &remote_cases[i],
+                             test_remote_argv_exact);
+    }
 
     g_test_add_func("/remote/is-remote", test_remote_is_remote);
     g_test_add_func("/remote/describe", test_remote_describe);

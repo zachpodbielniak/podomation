@@ -68,6 +68,9 @@ gboolean pod_remote_is_remote(const gchar *host);
  *
  * The whole command is passed to the remote shell as a single quoted
  * argument, so pipes and redirections inside @cmdline run remotely.
+ * Every word of the ssh(1) part is shell quoted too, so @host and @user
+ * cannot be read as syntax by the local shell, and "--" precedes the
+ * destination, so neither can be read by ssh as an option.
  *
  * Returns: (transfer full): a command line to execute. Free with g_free().
  */
@@ -86,7 +89,9 @@ gchar *pod_remote_command_line(const gchar *host,
  * argv counterpart to pod_remote_command_line(), for callers that build
  * an argument vector instead of a command string. Each element is shell
  * quoted before being handed to the remote shell, so arguments
- * containing spaces survive the round trip.
+ * containing spaces survive the round trip. The ssh(1) words themselves
+ * are not quoted, because the result goes to exec directly. "--" precedes
+ * the destination, so @host and @user cannot be read as options.
  *
  * When @host is unset a plain copy of @argv is returned.
  *

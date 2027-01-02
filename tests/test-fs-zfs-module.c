@@ -743,10 +743,19 @@ test_remote_host_wraps(void)
     g_object_set(m, "host", "nas-backup", NULL);
 
     out = pod_fs_zfs_wrap_cmdline(m, "zpool status tank");
-    g_assert_nonnull(strstr(out, "ssh "));
-    g_assert_nonnull(strstr(out, "nas-backup"));
-    g_assert_nonnull(strstr(out, "BatchMode=yes"));
-    g_assert_nonnull(strstr(out, "'zpool status tank'"));
+    {
+        g_auto(GStrv) argv = NULL;
+        g_autoptr(GError) error = NULL;
+
+        g_shell_parse_argv(out, NULL, &argv, &error);
+        g_assert_no_error(error);
+        g_assert_cmpuint(g_strv_length(argv), ==, 8);
+        g_assert_cmpstr(argv[0], ==, "ssh");
+        g_assert_cmpstr(argv[2], ==, "BatchMode=yes");
+        g_assert_cmpstr(argv[5], ==, "--");
+        g_assert_cmpstr(argv[6], ==, "nas-backup");
+        g_assert_cmpstr(argv[7], ==, "zpool status tank");
+    }
 
     g_free(out);
     g_object_unref(m);
@@ -763,8 +772,20 @@ test_remote_user_and_port(void)
                  "port", (guint)2222, NULL);
 
     out = pod_fs_zfs_wrap_cmdline(m, "zpool status tank");
-    g_assert_nonnull(strstr(out, "root@nas-helsinki"));
-    g_assert_nonnull(strstr(out, "-p 2222"));
+    /* Every word is quoted, so compare what a shell would split it into. */
+    {
+        g_auto(GStrv) argv = NULL;
+        g_autoptr(GError) error = NULL;
+
+        g_shell_parse_argv(out, NULL, &argv, &error);
+        g_assert_no_error(error);
+        g_assert_cmpuint(g_strv_length(argv), ==, 10);
+        g_assert_cmpstr(argv[0], ==, "ssh");
+        g_assert_cmpstr(argv[5], ==, "-p");
+        g_assert_cmpstr(argv[6], ==, "2222");
+        g_assert_cmpstr(argv[7], ==, "--");
+        g_assert_cmpstr(argv[8], ==, "root@nas-helsinki");
+    }
 
     g_free(out);
     g_object_unref(m);

@@ -31,8 +31,12 @@ pod_remote_describe(const gchar *host)
 }
 
 /*
- * Build the leading "ssh <options> [user@]host" portion shared by both
- * wrappers. Returns a GPtrArray of newly-allocated strings.
+ * Build the leading "ssh <options> -- [user@]host" portion shared by both
+ * wrappers. Returns a GPtrArray of newly-allocated strings, not quoted.
+ *
+ * "--" comes before the destination: ssh then takes no option from the
+ * destination, so a host or user beginning with '-' stays a name, nor
+ * from anything after it.
  */
 static GPtrArray *
 remote_ssh_prefix(const gchar *host,
@@ -63,6 +67,8 @@ remote_ssh_prefix(const gchar *host,
         g_ptr_array_add(argv, g_strdup_printf("%u", port));
     }
 
+    g_ptr_array_add(argv, g_strdup("--"));
+
     if (user != NULL && user[0] != '\0')
         g_ptr_array_add(argv, g_strdup_printf("%s@%s", user, host));
     else
@@ -92,19 +98,24 @@ pod_remote_command_line(const gchar *host,
     out = g_string_new(NULL);
     for (i = 0; i < prefix->len; i++)
     {
+        /*
+         * This line goes to a local shell, so the host and user must not
+         * be read as shell syntax: quote every word.
+         */
+        quoted = g_shell_quote((const gchar *)g_ptr_array_index(prefix, i));
         if (i > 0)
             g_string_append_c(out, ' ');
-        g_string_append(out, (const gchar *)g_ptr_array_index(prefix, i));
+        g_string_append(out, quoted);
+        g_free(quoted);
     }
 
     /*
      * Hand the entire command to the remote shell as one quoted word, so
      * pipes and redirections in @cmdline are evaluated on the remote host
-     * rather than locally. "--" stops ssh treating a leading dash in the
-     * command as one of its own options.
+     * rather than locally.
      */
     quoted = g_shell_quote(cmdline);
-    g_string_append(out, " -- ");
+    g_string_append_c(out, ' ');
     g_string_append(out, quoted);
     g_free(quoted);
 
@@ -152,7 +163,6 @@ pod_remote_argv(const gchar        *host,
         g_free(quoted);
     }
 
-    g_ptr_array_add(out, g_strdup("--"));
     g_ptr_array_add(out, g_string_free(remote_cmd, FALSE));
     g_ptr_array_add(out, NULL);
 
