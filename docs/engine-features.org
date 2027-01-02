@@ -575,6 +575,11 @@ The 250 ms are not theirs: a handler with a timeout runs on a worker and keeps n
 
 A handler of your own that cannot tell because of the text says so with =pod_dispatch_undecided(event_data)=, from any thread, and returns =FALSE=. It has no effect on a handler that returns =TRUE=. One that is given up at its timeout has timed out, and that is counted; the outcome of a filter is =FAILED= even if the timeout is caught. Together with =pod_dispatch_end_pipe()= it is what counts: a pipe that is ended lets the event pass. After a script that an =include= statement runs (=bash include= and its like) the program stops, as after an undecided condition; any other failure of one only marks the event.
 
+That it cannot decide, a handler has to say before its event is over. One that is given up at its timeout and says so only when the rules have ended is not heard: the outcome has been told by then. If nothing catches the timeout the event is =FAILED= in any case. If a =try= does, it stays caught, and the outcome is =RAN=: whoever writes the =try= has said what is to happen then. So
+
+- a handler that may take long calls =pod_dispatch_undecided()= before its timeout, as soon as it knows, or as a precaution before the work that may not end: a handler that returns =TRUE= after all has not said it;
+- a rule that decides over a message does not catch its failure, or blocks the message in =on_error=.
+
 Event sources that match what is logged are described with them: [[file:modules/journal.org][journal]] passes an entry on that =match_pattern= is not decided on, [[file:modules/auth.org][auth]] has no pattern that can be kept busy.
 
 C code that matches text from outside asks =pod_regex_check()= first. It then uses the =_full= variants with a =GError=, since GRegex can still run into a limit of its own. A text that is not UTF-8 is an error of =pod_regex_check()= too, and so undecided: it is never "no match".
