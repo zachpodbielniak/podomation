@@ -38,6 +38,9 @@ static const gchar *const supported_events[] = {
  * The programs that log as whoever runs them: they are setuid, and the
  * journal's _UID is the caller's. What they write is believed at any _UID,
  * of the PAM services listed here and, for sudo, of the commands it ran.
+ * That is a weak check: a user can make his own program appear at one of
+ * these paths, and _EXE then names it. So an entry that is believed only
+ * for its _EXE proves nothing, and its event has "verified" FALSE.
  * The paths are where distributions have them; Ubuntu has sudo-rs in
  * /usr/lib/cargo/bin and the other sudo as sudo.ws.
  */
@@ -425,7 +428,9 @@ auth_entry_message(JsonObject *entry)
  *
  * Root's own programs are believed by _UID alone: _EXE is missing when the
  * process was gone before journald looked. A program that logs as its caller
- * is known by _EXE, and only for what it writes itself.
+ * is known by _EXE, and only for what it writes itself. _EXE does not prove
+ * which program that was (see auth_callers): it keeps out what is logged by
+ * accident or without that effort, and no more. Only _UID 0 is verified.
  *
  * Returns: whether to make an event of it
  */
@@ -528,6 +533,9 @@ auth_line_read(AuthLine *line)
                           pod_variant_new_string_lossy(text));
     g_variant_builder_add(&b, "{sv}", "uid",
                           g_variant_new_int64((gint64)uid));
+    /* Whatever else was believed, was believed for its _EXE alone. */
+    g_variant_builder_add(&b, "{sv}", "verified",
+                          g_variant_new_boolean(uid == 0));
     line->data = g_variant_ref_sink(g_variant_builder_end(&b));
 }
 
@@ -708,7 +716,9 @@ pod_auth_module_get_event_data_fields(PodEventSource *source,
         { "command", "string", "Command executed via sudo (empty otherwise)" },
         { "service", "string", "Source service: sshd, sudo, or pam" },
         { "message", "string", "The entry's whole MESSAGE" },
-        { "uid",     "integer", "The journal's _UID: who wrote the entry" }
+        { "uid",     "integer", "The journal's _UID: who wrote the entry" },
+        { "verified", "boolean",
+          "Written by root; if false, nothing in the event has to be true" }
     };
     (void)source;
     (void)event_name;

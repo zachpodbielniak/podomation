@@ -13,6 +13,7 @@
 
 #include "../modules/auth/pod-auth-source.c"
 #include "../modules/auth/pod-auth-module.c"
+#include "mock-event-handler.c"
 
 static guint
 strv_count(const gchar *const *a)
@@ -90,7 +91,7 @@ test_auth_events(void)
 
     g_assert_nonnull(pod_event_source_get_event_data_fields(POD_EVENT_SOURCE(m),
                      "on_login", &n));
-    g_assert_cmpuint(n, ==, 6);
+    g_assert_cmpuint(n, ==, 7);
 
     g_object_unref(m);
 }
@@ -640,6 +641,49 @@ test_entry_sessions(void)
     check_beliefs(cases, G_N_ELEMENTS(cases));
 }
 
+/* Breaks if an event that was believed for its _EXE passes for verified,
+ * or one that root wrote does not. A row for each of the table in the docs. */
+static void
+test_entry_verified(void)
+{
+    static const struct
+    {
+        const gchar *message;
+        const gchar *uid;
+        const gchar *exe;
+        gboolean     verified;
+    } cases[] = {
+        { LOGIN, "0", SSHD, TRUE },
+        { "Failed password for ann from 1.2.3.4 port 1 ssh2", "0", SSHD, TRUE },
+        { OPEN("sshd"), "0", SSHD, TRUE },
+        { COMMAND, "1000", SUDO, FALSE },
+        { COMMAND, "0", SUDO, TRUE },
+        { OPEN("sudo"), "1000", SUDO, FALSE },
+        { CLOSE("sudo-i"), "1000", SUDO, FALSE },
+        { OPEN("sudo"), "0", SUDO, TRUE },
+        { OPEN("su"), "1000", "/usr/bin/su", FALSE },
+        { CLOSE("su-l"), "0", "/usr/bin/su", TRUE },
+        { OPEN("polkit-1"), "1000", "/usr/bin/pkexec", FALSE },
+        { OPEN("polkit-1"), "0", "/usr/bin/pkexec", TRUE },
+        { OPEN("login"), "0", "/usr/bin/login", TRUE }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++)
+    {
+        g_autofree gchar    *entry = entry_of(cases[i].message, cases[i].uid,
+                                              cases[i].exe);
+        g_autofree gchar    *event = NULL;
+        g_autoptr(GVariant)  data = handle_entry(entry, &event);
+        gboolean             verified = !cases[i].verified;
+
+        g_test_message("%s", entry);
+        g_assert_nonnull(data);
+        g_assert_true(g_variant_lookup(data, "verified", "b", &verified));
+        g_assert_cmpint(verified, ==, cases[i].verified);
+    }
+}
+
 /* Breaks if an entry that does not say who wrote it is believed. */
 static void
 test_entry_uid(void)
@@ -1090,6 +1134,103 @@ test_source_journalctl(void)
     g_rmdir(dir);
 }
 
+/*
+ * The rules of the docs, run by the engine from a fake journalctl. Breaks if
+ * a rule cannot ask for "verified", or the one for failed logins takes the
+ * empty address.
+ */
+static void
+test_source_rules(void)
+{
+    static const gchar *const want[] = {
+        "any ann", "sure ben", "any ben", "session cat", "outside 1.2.3.4"
+    };
+    static const gchar program[] =
+        "pod a = auth->new();\n"
+        "a->on_session_open\n"
+        "    where event->verified == \"true\"\n"
+        "    => mock_handler->session(\"{event->user}\");\n"
+        "a->on_sudo where event->verified == \"true\"\n"
+        "    => mock_handler->sure(\"{event->user}\");\n"
+        "a->on_sudo => mock_handler->any(\"{event->user}\");\n"
+        "a->on_failed_login\n"
+        "    where event->ip =~ \"^(?!192\\\\.168\\\\.|10\\\\.)\" && event->ip != \"\"\n"
+        "    => mock_handler->outside(\"{event->ip}\");\n";
+    g_autoptr(GString)     lines = g_string_new(NULL);
+    g_autoptr(GError)      error = NULL;
+    g_autoptr(PodEngine)   engine = pod_engine_new();
+    g_autofree gchar      *dir = g_dir_make_tmp("pod-auth-XXXXXX", NULL);
+    g_autofree gchar      *script = g_build_filename(dir, "journalctl", NULL);
+    g_autofree gchar      *entries = g_build_filename(dir, "entries", NULL);
+    g_autofree gchar      *text = NULL;
+    g_autofree gchar      *path_was = g_strdup(g_getenv("PATH"));
+    g_autofree gchar      *path = g_strconcat(dir, ":", path_was, NULL);
+    PodMockEventHandler   *handler = pod_mock_event_handler_new();
+    PodModuleManager      *manager;
+    GPtrArray             *calls;
+    guint                  i;
+
+    append_entry(lines, COMMAND, "1000", SUDO);
+    append_entry(lines,
+                 "ben : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/id",
+                 "0", SUDO);
+    append_entry(lines,
+                 "pam_unix(sudo:session): session opened for user eve",
+                 "1000", SUDO);
+    append_entry(lines,
+                 "pam_unix(sshd:session): session opened for user cat",
+                 "0", SSHD);
+    /* Either address could be the real one, so there is none. */
+    append_entry(lines, "Failed publickey for invalid user a from 9.9.9.9"
+                 " from 1.2.3.4 port 1 ssh2", "0", SSHD);
+    append_entry(lines, "Failed password for ann from 1.2.3.4 port 1 ssh2",
+                 "0", SSHD);
+
+    text = g_strdup_printf("#!/bin/sh\nexec cat '%s'\n", entries);
+    g_assert_true(g_file_set_contents(entries, lines->str, -1, NULL));
+    g_assert_true(g_file_set_contents(script, text, -1, NULL));
+    g_assert_cmpint(g_chmod(script, 0700), ==, 0);
+    g_setenv("PATH", path, TRUE);
+
+    pod_config_set_handler_timeout_seconds(pod_engine_get_config(engine), 0);
+    manager = pod_engine_get_module_manager(engine);
+    pod_module_manager_register(manager, POD_MODULE(
+        g_object_new(POD_TYPE_AUTH_MODULE, NULL)));
+    pod_module_manager_register(manager, POD_MODULE(g_object_ref(handler)));
+    pod_engine_parse_dsl(engine, program, &error);
+    g_assert_no_error(error);
+    pod_engine_start_embedded(engine, &error);
+    g_assert_no_error(error);
+
+    /* The last line is the last rule's, so all are through by then. */
+    calls = pod_mock_event_handler_get_calls(handler);
+    while (calls->len == 0 ||
+           g_strcmp0(((PodMockHandlerCall *)g_ptr_array_index(
+               calls, calls->len - 1))->handler_name, "outside") != 0)
+        g_main_context_iteration(NULL, TRUE);
+
+    g_assert_cmpuint(calls->len, ==, G_N_ELEMENTS(want));
+    for (i = 0; i < G_N_ELEMENTS(want); i++)
+    {
+        PodMockHandlerCall *call = g_ptr_array_index(calls, i);
+        g_auto(GStrv)       word = g_strsplit(want[i], " ", 2);
+        g_autofree gchar   *params = g_variant_print(call->params, FALSE);
+
+        g_test_message("%s %s", call->handler_name, params);
+        g_assert_cmpstr(call->handler_name, ==, word[0]);
+        g_assert_nonnull(strstr(params, word[1]));
+    }
+
+    pod_engine_stop(engine);
+    while (g_main_context_iteration(NULL, FALSE))
+        ;
+    g_object_unref(handler);
+    g_setenv("PATH", path_was, TRUE);
+    g_unlink(script);
+    g_unlink(entries);
+    g_rmdir(dir);
+}
+
 /* ------------------------------------------------------------------ */
 /* main                                                               */
 /* ------------------------------------------------------------------ */
@@ -1116,6 +1257,7 @@ main(int argc, char *argv[])
     g_test_add_func("/auth/entry/sshd",              test_entry_sshd);
     g_test_add_func("/auth/entry/sudo",              test_entry_sudo);
     g_test_add_func("/auth/entry/sessions",          test_entry_sessions);
+    g_test_add_func("/auth/entry/verified",          test_entry_verified);
     g_test_add_func("/auth/entry/uid",               test_entry_uid);
     g_test_add_func("/auth/entry/newline",           test_entry_newline);
     g_test_add_func("/auth/entry/message-forms",     test_entry_message_forms);
@@ -1129,6 +1271,8 @@ main(int argc, char *argv[])
     g_test_add_func("/auth/classify/disguised",      test_classify_disguised);
     g_test_add_func("/auth/classify/address",        test_classify_address);
     g_test_add_func("/auth/source/journalctl",       test_source_journalctl);
+
+    g_test_add_func("/auth/source/rules",            test_source_rules);
 
     return g_test_run();
 }
