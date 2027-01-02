@@ -75,50 +75,11 @@ static const PodEventDataFieldInfo device_error_fields[] = {
 /* Helper: run a command and capture stdout                           */
 /* ------------------------------------------------------------------ */
 
-static gchar *
-run_btrfs_command(PodFsBtrfsModule *self, const gchar *cmdline,
-                  GError **error)
-{
-    gchar       *stdout_buf = NULL;
-    gchar       *stderr_buf = NULL;
-    gchar       *wrapped    = NULL;
-    const gchar *argv[4];
-    gint         exit_status = 0;
-
-    /* Poll the pod's host when one is configured. */
-    wrapped = pod_fs_btrfs_wrap_cmdline(self, cmdline);
-
-    argv[0] = "/bin/sh";
-    argv[1] = "-c";
-    argv[2] = wrapped;
-    argv[3] = NULL;
-
-    /*
-     * Bounded, and critically so: this runs from the poll timeout on the
-     * engine main loop, where a hung btrfs or an unreachable host would
-     * stop every other pod.
-     */
-    if (!pod_subprocess_run_sync(argv, NULL, FS_BTRFS_COMMAND_TIMEOUT_MS,
-                                 &stdout_buf, &stderr_buf, &exit_status,
-                                 error))
-    {
-        g_free(stdout_buf);
-        g_free(stderr_buf);
-        g_free(wrapped);
-        return NULL;
-    }
-
-    g_free(wrapped);
-    g_free(stderr_buf);
-
-    if (exit_status != 0)
-    {
-        g_free(stdout_buf);
-        return NULL;
-    }
-
-    return stdout_buf;
-}
+/*
+ * A failed command is the NULL the synchronous helper returned: non-zero
+ * exit and a timeout are the same to the checkers. Balance still treats
+ * NULL as "not running" and may emit on_balance_complete.
+ */
 
 /* ------------------------------------------------------------------ */
 /* Device stats tracking                                              */
@@ -137,10 +98,8 @@ typedef struct {
 /* ------------------------------------------------------------------ */
 
 static void
-poll_scrub_status(PodFsBtrfsModule *self)
+poll_scrub_status(PodFsBtrfsModule *self, gchar *output)
 {
-    gchar *cmdline;
-    gchar *output;
     gboolean scrub_running;
     GVariantBuilder builder;
     GVariant *event_data;
@@ -150,16 +109,6 @@ poll_scrub_status(PodFsBtrfsModule *self)
     gint64 bytes_scrubbed = 0;
     gint64 errors_corrected = 0;
     gint64 errors_uncorrectable = 0;
-
-    {
-        /* Quoted: the mount point comes from the constructor (VENTURE #856). */
-        const gchar *words[] = { "btrfs", "scrub", "status", NULL, NULL };
-
-        words[3] = self->mountpoint;
-        cmdline = pod_shell_join_argv(words);
-    }
-    output = run_btrfs_command(self, cmdline, NULL);
-    g_free(cmdline);
 
     if (output == NULL)
         return;
@@ -243,10 +192,8 @@ poll_scrub_status(PodFsBtrfsModule *self)
 /* ------------------------------------------------------------------ */
 
 static void
-poll_balance_status(PodFsBtrfsModule *self)
+poll_balance_status(PodFsBtrfsModule *self, gchar *output)
 {
-    gchar *cmdline;
-    gchar *output;
     gboolean balance_running;
     GVariantBuilder builder;
     GVariant *event_data;
@@ -254,16 +201,6 @@ poll_balance_status(PodFsBtrfsModule *self)
     guint i;
     gint64 chunks_relocated = 0;
     gint64 chunks_considered = 0;
-
-    {
-        /* Quoted: the mount point comes from the constructor (VENTURE #856). */
-        const gchar *words[] = { "btrfs", "balance", "status", NULL, NULL };
-
-        words[3] = self->mountpoint;
-        cmdline = pod_shell_join_argv(words);
-    }
-    output = run_btrfs_command(self, cmdline, NULL);
-    g_free(cmdline);
 
     if (output == NULL)
     {
@@ -333,23 +270,11 @@ poll_balance_status(PodFsBtrfsModule *self)
 /* ------------------------------------------------------------------ */
 
 static void
-poll_device_stats(PodFsBtrfsModule *self)
+poll_device_stats(PodFsBtrfsModule *self, gchar *output)
 {
-    gchar *cmdline;
-    gchar *output;
     gchar **lines;
     guint i;
     GHashTable *new_stats;
-
-    {
-        /* Quoted: the mount point comes from the constructor (VENTURE #856). */
-        const gchar *words[] = { "btrfs", "device", "stats", NULL, NULL };
-
-        words[3] = self->mountpoint;
-        cmdline = pod_shell_join_argv(words);
-    }
-    output = run_btrfs_command(self, cmdline, NULL);
-    g_free(cmdline);
 
     if (output == NULL)
         return;
@@ -490,25 +415,13 @@ poll_device_stats(PodFsBtrfsModule *self)
 /* ------------------------------------------------------------------ */
 
 static void
-poll_capacity(PodFsBtrfsModule *self)
+poll_capacity(PodFsBtrfsModule *self, gchar *output)
 {
-    gchar *cmdline;
-    gchar *output;
     gchar **lines;
     guint i;
     gint64 data_used = 0;
     gint64 data_total = 0;
     guint capacity_percent;
-
-    {
-        /* Quoted: the mount point comes from the constructor (VENTURE #856). */
-        const gchar *words[] = { "btrfs", "filesystem", "usage", "-b", NULL, NULL };
-
-        words[4] = self->mountpoint;
-        cmdline = pod_shell_join_argv(words);
-    }
-    output = run_btrfs_command(self, cmdline, NULL);
-    g_free(cmdline);
 
     if (output == NULL)
         return;
@@ -659,22 +572,10 @@ parse_subvolume_id(const gchar *output, const gchar *subvol_path)
 }
 
 static void
-poll_subvolumes(PodFsBtrfsModule *self)
+poll_subvolumes(PodFsBtrfsModule *self, gchar *output)
 {
-    gchar *cmdline;
-    gchar *output;
     GPtrArray *current;
     guint i;
-
-    {
-        /* Quoted: the mount point comes from the constructor (VENTURE #856). */
-        const gchar *words[] = { "btrfs", "subvolume", "list", NULL, NULL };
-
-        words[3] = self->mountpoint;
-        cmdline = pod_shell_join_argv(words);
-    }
-    output = run_btrfs_command(self, cmdline, NULL);
-    g_free(cmdline);
 
     if (output == NULL)
         return;
@@ -750,6 +651,231 @@ poll_subvolumes(PodFsBtrfsModule *self)
 /* Poll callback                                                      */
 /* ------------------------------------------------------------------ */
 
+/*
+ * One poll is the five commands the synchronous callback ran, in that
+ * order. The run keeps the generation from when it began. The module is
+ * only a weak ref, so dispose can run while a command is still out.
+ */
+typedef struct
+{
+    GWeakRef       module;
+    PodSourceWork *work;
+    guint          generation;
+    gint           step;
+} BtrfsStepRun;
+
+static void btrfs_launch_step(BtrfsStepRun *run);
+
+static void
+btrfs_run_drop(BtrfsStepRun *run, gboolean finish)
+{
+    if (finish)
+        pod_source_work_done(run->work, run->generation);
+
+    pod_source_work_unref(run->work);
+    g_weak_ref_clear(&run->module);
+    g_free(run);
+}
+
+static gchar *
+btrfs_step_cmdline(PodFsBtrfsModule *self, gint step)
+{
+    const gchar *w1;
+    const gchar *w2;
+    const gchar *w3;
+    const gchar *words[6];
+
+    w3 = NULL;
+
+    if (step == 0)
+    {
+        w1 = "scrub";
+        w2 = "status";
+    }
+    else if (step == 1)
+    {
+        w1 = "balance";
+        w2 = "status";
+    }
+    else if (step == 2)
+    {
+        w1 = "device";
+        w2 = "stats";
+    }
+    else if (step == 3)
+    {
+        w1 = "filesystem";
+        w2 = "usage";
+        w3 = "-b";
+    }
+    else
+    {
+        w1 = "subvolume";
+        w2 = "list";
+    }
+
+    words[0] = "btrfs";
+    words[1] = w1;
+    words[2] = w2;
+
+    if (w3 == NULL)
+    {
+        words[3] = self->mountpoint;
+        words[4] = NULL;
+    }
+    else
+    {
+        words[3] = w3;
+        words[4] = self->mountpoint;
+        words[5] = NULL;
+    }
+
+    return pod_shell_join_argv(words);
+}
+
+static void
+btrfs_apply_step(PodFsBtrfsModule *self, gint step, gchar *output)
+{
+    if (step == 0)
+        poll_scrub_status(self, output);
+    else if (step == 1)
+        poll_balance_status(self, output);
+    else if (step == 2)
+        poll_device_stats(self, output);
+    else if (step == 3)
+        poll_capacity(self, output);
+    else
+        poll_subvolumes(self, output);
+}
+
+static gboolean
+btrfs_run_live(BtrfsStepRun *run, PodFsBtrfsModule **out_self)
+{
+    PodFsBtrfsModule *self;
+
+    self = g_weak_ref_get(&run->module);
+    if (self == NULL ||
+        !pod_source_work_current(run->work, run->generation) ||
+        !self->running)
+    {
+        if (self != NULL)
+            g_object_unref(self);
+        *out_self = NULL;
+        return FALSE;
+    }
+
+    *out_self = self;
+    return TRUE;
+}
+
+static void
+btrfs_step_done(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    BtrfsStepRun     *run = user_data;
+    PodFsBtrfsModule *self = NULL;
+    gchar            *stdout_buf = NULL;
+    gchar            *stderr_buf = NULL;
+    gint              status = -1;
+    GError           *error = NULL;
+    gboolean          ok;
+
+    (void)source;
+
+    ok = pod_subprocess_run_finish(res, &stdout_buf, &stderr_buf,
+                                   &status, &error);
+    g_clear_error(&error);
+    g_free(stderr_buf);
+
+    if (!btrfs_run_live(run, &self))
+    {
+        g_free(stdout_buf);
+        btrfs_run_drop(run, FALSE);
+        return;
+    }
+
+    /* Non-zero and timeout are the old NULL. No warning: the sync path
+     * passed a NULL error pointer and did not log. */
+    if (!ok || status != 0)
+    {
+        g_free(stdout_buf);
+        stdout_buf = NULL;
+    }
+
+    btrfs_apply_step(self, run->step, stdout_buf);
+    g_object_unref(self);
+
+    if (run->step < 4)
+    {
+        run->step++;
+        btrfs_launch_step(run);
+        return;
+    }
+
+    btrfs_run_drop(run, TRUE);
+}
+
+static void
+btrfs_launch_step(BtrfsStepRun *run)
+{
+    PodFsBtrfsModule *self = NULL;
+    PodSourceWork    *work;
+    gchar            *cmdline;
+    gchar            *wrapped;
+    guint             timeout_ms;
+    const gchar      *argv[4];
+
+    if (!btrfs_run_live(run, &self))
+    {
+        btrfs_run_drop(run, FALSE);
+        return;
+    }
+
+    cmdline = btrfs_step_cmdline(self, run->step);
+    wrapped = pod_fs_btrfs_wrap_cmdline(self, cmdline);
+    g_free(cmdline);
+    timeout_ms = self->command_timeout_ms;
+
+    argv[0] = "/bin/sh";
+    argv[1] = "-c";
+    argv[2] = wrapped;
+    argv[3] = NULL;
+
+    work = pod_source_work_ref(run->work);
+    pod_source_work_push(work);
+    pod_subprocess_run_async(argv, NULL, timeout_ms,
+                             pod_source_work_cancellable(work),
+                             btrfs_step_done, run);
+    pod_source_work_pop(work);
+    pod_source_work_unref(work);
+    g_free(wrapped);
+    g_object_unref(self);
+}
+
+static void
+btrfs_poll_begin(PodSourceWork *work, gpointer data, gpointer user_data)
+{
+    PodFsBtrfsModule *self = user_data;
+    BtrfsStepRun     *run;
+
+    (void)data;
+
+    run = g_new0(BtrfsStepRun, 1);
+    g_weak_ref_init(&run->module, self);
+    run->work = pod_source_work_ref(work);
+    run->generation = pod_source_work_generation(work);
+    run->step = 0;
+    btrfs_launch_step(run);
+}
+
+static void
+btrfs_poll_kick(PodFsBtrfsModule *self)
+{
+    if (!self->running || self->poll_work == NULL)
+        return;
+
+    pod_source_work_kick(self->poll_work, NULL, NULL);
+}
+
 static gboolean
 poll_callback(gpointer user_data)
 {
@@ -758,11 +884,7 @@ poll_callback(gpointer user_data)
     if (!self->running)
         return G_SOURCE_REMOVE;
 
-    poll_scrub_status(self);
-    poll_balance_status(self);
-    poll_device_stats(self);
-    poll_capacity(self);
-    poll_subvolumes(self);
+    btrfs_poll_kick(self);
 
     return G_SOURCE_CONTINUE;
 }
@@ -788,10 +910,13 @@ pod_fs_btrfs_module_start(PodEventSource  *source,
         return FALSE;
     }
 
-    self->running = TRUE;
+    if (self->poll_work == NULL)
+        self->poll_work = pod_source_work_new(context, btrfs_poll_begin,
+                                              self);
+    else
+        pod_source_work_reset(self->poll_work);
 
-    /* Run the first poll immediately to seed state */
-    poll_callback(self);
+    self->running = TRUE;
 
     /*
      * Set up periodic polling. The source is held and not its id: an id
@@ -801,6 +926,13 @@ pod_fs_btrfs_module_start(PodEventSource  *source,
      */
     self->poll_source = pod_timeout_source_attach_seconds(
         context, self->poll_interval_seconds, poll_callback, self);
+
+    /*
+     * The first poll still seeds the baseline and raises nothing while
+     * last_* is clear. start() no longer waits for it. A failure leaves
+     * the baseline unset and the next tick tries again.
+     */
+    btrfs_poll_kick(self);
 
     return TRUE;
 }
@@ -815,7 +947,11 @@ pod_fs_btrfs_module_stop(PodEventSource *source)
 
     pod_source_clear(&self->poll_source);
 
+    /* Before the cancel, so a callback from inside it does not apply. */
     self->running = FALSE;
+
+    if (self->poll_work != NULL)
+        pod_source_work_stop(self->poll_work);
 }
 
 static PodEventKind

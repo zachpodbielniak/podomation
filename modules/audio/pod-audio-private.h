@@ -12,12 +12,21 @@
 #include "core/pod-line-reader-private.h"
 #include "pod-audio-module.h"
 
+typedef struct _PodSourceWork PodSourceWork;
+
 struct _PodAudioModule
 {
     PodModule parent_instance;
 
     gboolean       monitoring;
     GMainContext  *context;          /* not owned */
+    /*
+     * The source query flight. pactl then wpctl, off the loop.
+     * pod_audio_query_default() stays synchronous for the handler.
+     * query_timeout_ms is the budget of each command; tests shorten it.
+     */
+    PodSourceWork *query_work;
+    guint          query_timeout_ms;
     GSubprocess   *subscribe_proc;   /* pactl subscribe */
     GCancellable  *cancel;
     PodLineReader *reader;

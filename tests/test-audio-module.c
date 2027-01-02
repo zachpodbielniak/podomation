@@ -136,26 +136,88 @@ static void test_audio_apply(void)
     audio_free_log(m, &log, id);
 }
 
+static void audio_drain(void);
+static gchar *audio_child_install(const gchar *mode, const gchar *tail,
+                                  gsize tail_len);
+static void audio_child_remove(gchar *dir, const gchar *path_was);
+
+/* Lines in @path, or 0 when the file is not there yet. */
+static guint
+audio_log_lines(const gchar *path)
+{
+    gchar  *text = NULL;
+    gchar **lines;
+    guint   i;
+    guint   n = 0;
+
+    if (!g_file_get_contents(path, &text, NULL, NULL))
+        return 0;
+    lines = g_strsplit(text, "\n", -1);
+    g_free(text);
+    for (i = 0; lines[i] != NULL; i++)
+    {
+        if (lines[i][0] != '\0')
+            n++;
+    }
+    g_strfreev(lines);
+    return n;
+}
+
+static gboolean
+audio_wait_log(EventLog *log, const gchar *name, gint64 budget_ms)
+{
+    gint64 end;
+
+    end = g_get_monotonic_time() + budget_ms * G_TIME_SPAN_MILLISECOND;
+    while (log_count(log, name) < 1 && g_get_monotonic_time() < end)
+    {
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(5 * 1000);
+    }
+    return log_count(log, name) >= 1;
+}
+
 static void test_audio_line_classify(void)
 {
-    EventLog log; gulong id;
-    PodAudioModule *m = audio_new_log(&log, &id);
+    EventLog          log;
+    gulong            id;
+    PodAudioModule   *m;
+    g_autofree gchar *path_was = NULL;
+    g_autofree gchar *ran = NULL;
+    gchar            *dir;
 
-    /* a new sink => on_sink_added */
+    /*
+     * The line only schedules a query. The event is emitted when that
+     * query finishes, on the default context, against the fake pactl
+     * and wpctl rather than the machine's.
+     */
+    path_was = g_strdup(g_getenv("PATH"));
+    dir = audio_child_install("last", "", 0);
+    ran = g_build_filename(dir, "wpctl-ran", NULL);
+    g_setenv("POD_AUDIO_WPCTL_LOG", ran, TRUE);
+    m = audio_new_log(&log, &id);
+
     audio_handle_line(m, "Event 'new' on sink #5");
-    g_assert_cmpuint(log_count(&log, "on_sink_added"), ==, 1);
+    g_assert_true(audio_wait_log(&log, "on_sink_added", 3000));
+    g_assert_cmpuint(audio_log_lines(ran), ==, 1);
 
-    /* a new sink-input (stream) is ignored */
+    /* a new sink-input (stream) is ignored: no second query */
     log_clear(&log);
     audio_handle_line(m, "Event 'new' on sink-input #9");
+    audio_drain();
     g_assert_cmpuint(log.names->len, ==, 0);
+    g_assert_cmpuint(audio_log_lines(ran), ==, 1);
 
-    /* a remove sink => on_sink_removed */
     log_clear(&log);
     audio_handle_line(m, "Event 'remove' on sink #5");
-    g_assert_cmpuint(log_count(&log, "on_sink_removed"), ==, 1);
+    g_assert_true(audio_wait_log(&log, "on_sink_removed", 3000));
+    g_assert_cmpuint(audio_log_lines(ran), ==, 2);
 
+    audio_drain();
     audio_free_log(m, &log, id);
+    audio_drain();
+    g_unsetenv("POD_AUDIO_WPCTL_LOG");
+    audio_child_remove(dir, path_was);
 }
 
 /* ----- handler dispatch (safe paths only) ----- */
@@ -318,6 +380,18 @@ audio_child_install(const gchar *mode, const gchar *tail, gsize tail_len)
         "exit 0\n");
     g_assert_true(g_file_set_contents(script_path, script, -1, NULL));
     g_assert_cmpint(g_chmod(script_path, 0755), ==, 0);
+    g_free(script_path);
+    script_path = g_build_filename(dir, "wpctl", NULL);
+    g_free(script);
+    script = g_strdup(
+        "#!/bin/sh\n"
+        "if [ -n \"${POD_AUDIO_WPCTL_LOG:-}\" ]; then\n"
+        "    printf 'x\\n' >> \"$POD_AUDIO_WPCTL_LOG\"\n"
+        "fi\n"
+        "printf '%s\\n' 'Volume: 0.40'\n"
+        "exit 0\n");
+    g_assert_true(g_file_set_contents(script_path, script, -1, NULL));
+    g_assert_cmpint(g_chmod(script_path, 0755), ==, 0);
     g_setenv("POD_LINE_MODE", mode, TRUE);
     g_setenv("POD_LINE_TAIL", tail_path, TRUE);
     new_path = g_strdup_printf("%s:%s", dir, g_getenv("PATH"));
@@ -329,14 +403,18 @@ static void
 audio_child_remove(gchar *dir, const gchar *path_was)
 {
     g_autofree gchar *script_path = NULL;
+    g_autofree gchar *wpctl_path = NULL;
     g_autofree gchar *tail_path = NULL;
 
     g_setenv("PATH", path_was, TRUE);
     g_unsetenv("POD_LINE_MODE");
     g_unsetenv("POD_LINE_TAIL");
+    g_unsetenv("POD_AUDIO_WPCTL_LOG");
     script_path = g_build_filename(dir, "pactl", NULL);
+    wpctl_path = g_build_filename(dir, "wpctl", NULL);
     tail_path = g_build_filename(dir, "tail", NULL);
     g_unlink(script_path);
+    g_unlink(wpctl_path);
     g_unlink(tail_path);
     g_rmdir(dir);
     g_free(dir);

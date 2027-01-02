@@ -88,52 +88,6 @@ static const PodEventDataFieldInfo pool_export_fields[] = {
 
 /* --- Helper: run a command and capture stdout --- */
 
-static gchar *
-run_command_sync(PodFsZfsModule *self, const gchar *cmdline,
-                 gint *exit_status)
-{
-    gchar       *stdout_buf = NULL;
-    gchar       *stderr_buf = NULL;
-    gchar       *wrapped    = NULL;
-    const gchar *argv[4];
-    GError      *error  = NULL;
-    gint         status = -1;
-
-    /* Poll the pod's host when one is configured. */
-    wrapped = pod_fs_zfs_wrap_cmdline(self, cmdline);
-
-    argv[0] = "/bin/sh";
-    argv[1] = "-c";
-    argv[2] = wrapped;
-    argv[3] = NULL;
-
-    /*
-     * Bounded, and critically so: this runs from the poll timeout on the
-     * engine main loop, where a hung zfs or an unreachable host would stop
-     * every other pod.
-     */
-    if (!pod_subprocess_run_sync(argv, NULL, FS_ZFS_COMMAND_TIMEOUT_MS,
-                                 &stdout_buf, &stderr_buf, &status, &error))
-    {
-        g_warning("FsZfsModule: failed to run '%s' on %s: %s",
-                  cmdline, pod_remote_describe(self->host), error->message);
-        g_error_free(error);
-        g_free(stderr_buf);
-        g_free(wrapped);
-        if (exit_status != NULL)
-            *exit_status = -1;
-        return NULL;
-    }
-
-    g_free(wrapped);
-    g_free(stderr_buf);
-
-    if (exit_status != NULL)
-        *exit_status = status;
-
-    return stdout_buf;
-}
-
 /* --- Helper: emit an event --- */
 
 static void
@@ -269,18 +223,39 @@ parse_event_line(PodFsZfsModule *self,
 
 /* --- Async line read callback for zpool events stream --- */
 
+/*
+ * The in-flight read must not hold the module. GTask refs its source
+ * object until the callback, and that ref used to keep dispose from
+ * running, so the poll child survived the last unref.
+ */
+typedef struct
+{
+    GWeakRef module;
+} ZfsLineRead;
+
 static void pod_fs_zfs_module_read_line_cb(GObject      *source_object,
                                             GAsyncResult *res,
                                             gpointer      user_data);
 
 static void
+zfs_line_read_free(ZfsLineRead *read)
+{
+    g_weak_ref_clear(&read->module);
+    g_free(read);
+}
+
+static void
 schedule_next_line_read(PodFsZfsModule *self)
 {
+    ZfsLineRead *read;
+
     if (!self->running || self->events_reader == NULL)
         return;
 
-    pod_line_reader_read_async(self->events_reader, self, self->events_cancel,
-                               pod_fs_zfs_module_read_line_cb, NULL);
+    read = g_new0(ZfsLineRead, 1);
+    g_weak_ref_init(&read->module, self);
+    pod_line_reader_read_async(self->events_reader, NULL, self->events_cancel,
+                               pod_fs_zfs_module_read_line_cb, read);
 }
 
 static void
@@ -288,19 +263,24 @@ pod_fs_zfs_module_read_line_cb(GObject      *source_object,
                                 GAsyncResult *res,
                                 gpointer      user_data)
 {
-    PodFsZfsModule *self = POD_FS_ZFS_MODULE(source_object);
-    GError *error = NULL;
-    gchar  *line;
-    gboolean cut;
+    ZfsLineRead    *read = user_data;
+    PodFsZfsModule *self;
+    GError         *error = NULL;
+    gchar          *line;
+    gboolean        cut;
 
-    (void)user_data;
+    (void)source_object;
 
+    self = g_weak_ref_get(&read->module);
     line = pod_line_reader_read_finish(res, &cut, &error);
-    /* Stopped while this read was pending: no event, no further read. */
-    if (!self->running)
+    /* Stopped, or already freed: no event, no further read. */
+    if (self == NULL || !self->running)
     {
         g_clear_error(&error);
         g_free(line);
+        if (self != NULL)
+            g_object_unref(self);
+        zfs_line_read_free(read);
         return;
     }
     if (error != NULL)
@@ -312,6 +292,8 @@ pod_fs_zfs_module_read_line_cb(GObject      *source_object,
         }
         g_error_free(error);
         g_free(line);
+        g_object_unref(self);
+        zfs_line_read_free(read);
         return;
     }
 
@@ -319,6 +301,8 @@ pod_fs_zfs_module_read_line_cb(GObject      *source_object,
     {
         /* EOF - subprocess exited */
         g_debug("FsZfsModule: event stream EOF");
+        g_object_unref(self);
+        zfs_line_read_free(read);
         return;
     }
 
@@ -337,36 +321,22 @@ pod_fs_zfs_module_read_line_cb(GObject      *source_object,
 
     /* Schedule next line read */
     schedule_next_line_read(self);
+    g_object_unref(self);
+    zfs_line_read_free(read);
 }
 
 /* --- Poll callback: check pool state, capacity, snapshots --- */
 
 static void
-check_pool_state(PodFsZfsModule *self)
+check_pool_state(PodFsZfsModule *self, gchar *output, gint exit_status)
 {
-    gchar *cmdline;
-    gchar *output;
     gchar **lines;
     gchar **fields;
-    gint   exit_status;
     const gchar *health;
     guint  capacity;
 
-    if (g_strcmp0(self->pool_name, "*") == 0)
-        cmdline = g_strdup("zpool list -Hp -o name,health,cap");
-    else
-    {
-        /* Quoted: the pool comes from the constructor (VENTURE #856). */
-        const gchar *words[] = { "zpool", "list", "-Hp", "-o",
-                                 "name,health,cap", NULL, NULL };
-
-        words[5] = self->pool_name;
-        cmdline = pod_shell_join_argv(words);
-    }
-
-    output = run_command_sync(self, cmdline, &exit_status);
-    g_free(cmdline);
-
+    /* A failed or timed-out command changes no state. The caller still
+     * runs the snapshot step, which is what the synchronous poll did. */
     if (output == NULL || exit_status != 0)
     {
         g_free(output);
@@ -434,28 +404,11 @@ check_pool_state(PodFsZfsModule *self)
 }
 
 static void
-check_snapshots(PodFsZfsModule *self)
+check_snapshots(PodFsZfsModule *self, gchar *output, gint exit_status)
 {
-    gchar *cmdline;
-    gchar *output;
     gchar **lines;
-    gint   exit_status;
     guint  i;
     GPtrArray *current_snapshots;
-
-    if (g_strcmp0(self->pool_name, "*") == 0)
-        cmdline = g_strdup("zfs list -Hp -t snapshot -o name,creation");
-    else
-    {
-        const gchar *words[] = { "zfs", "list", "-Hp", "-t", "snapshot",
-                                 "-o", "name,creation", "-r", NULL, NULL };
-
-        words[8] = self->pool_name;
-        cmdline = pod_shell_join_argv(words);
-    }
-
-    output = run_command_sync(self, cmdline, &exit_status);
-    g_free(cmdline);
 
     if (output == NULL || exit_status != 0)
     {
@@ -546,6 +499,215 @@ check_snapshots(PodFsZfsModule *self)
     g_strfreev(lines);
 }
 
+/*
+ * One poll is two commands, in the order the synchronous poll used:
+ * zpool list, then zfs list. The run holds the flight and the generation
+ * captured when it began, not self->poll_work, so a stop and a start
+ * that reuse generation 1 cannot apply this result onto the new run.
+ * The module is a weak ref: stop and dispose cancel the child, and a
+ * callback that lands after the module is gone drops the buffers.
+ */
+typedef struct
+{
+    GWeakRef       module;
+    PodSourceWork *work;
+    guint          generation;
+    gint           step;
+    gchar         *cmdline;
+} ZfsStepRun;
+
+static void zfs_launch_step(ZfsStepRun *run);
+
+static void
+zfs_run_drop(ZfsStepRun *run, gboolean finish)
+{
+    if (finish)
+        pod_source_work_done(run->work, run->generation);
+
+    pod_source_work_unref(run->work);
+    g_weak_ref_clear(&run->module);
+    g_free(run->cmdline);
+    g_free(run);
+}
+
+static gchar *
+zfs_step_cmdline(PodFsZfsModule *self, gint step)
+{
+    gchar *cmdline;
+
+    if (step == 0)
+    {
+        if (g_strcmp0(self->pool_name, "*") == 0)
+            cmdline = g_strdup("zpool list -Hp -o name,health,cap");
+        else
+        {
+            const gchar *words[] = { "zpool", "list", "-Hp", "-o",
+                                     "name,health,cap", NULL, NULL };
+
+            words[5] = self->pool_name;
+            cmdline = pod_shell_join_argv(words);
+        }
+    }
+    else if (g_strcmp0(self->pool_name, "*") == 0)
+        cmdline = g_strdup("zfs list -Hp -t snapshot -o name,creation");
+    else
+    {
+        const gchar *words[] = { "zfs", "list", "-Hp", "-t", "snapshot",
+                                 "-o", "name,creation", "-r", NULL, NULL };
+
+        words[8] = self->pool_name;
+        cmdline = pod_shell_join_argv(words);
+    }
+
+    return cmdline;
+}
+
+static gboolean
+zfs_run_live(ZfsStepRun *run, PodFsZfsModule **out_self)
+{
+    PodFsZfsModule *self;
+
+    self = g_weak_ref_get(&run->module);
+    if (self == NULL ||
+        !pod_source_work_current(run->work, run->generation) ||
+        !self->running)
+    {
+        if (self != NULL)
+            g_object_unref(self);
+        *out_self = NULL;
+        return FALSE;
+    }
+
+    *out_self = self;
+    return TRUE;
+}
+
+static void
+zfs_step_done(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    ZfsStepRun     *run = user_data;
+    PodFsZfsModule *self = NULL;
+    gchar          *stdout_buf = NULL;
+    gchar          *stderr_buf = NULL;
+    gint            status = -1;
+    GError         *error = NULL;
+    gboolean        ok;
+
+    (void)source;
+
+    ok = pod_subprocess_run_finish(res, &stdout_buf, &stderr_buf,
+                                   &status, &error);
+
+    if (!zfs_run_live(run, &self))
+    {
+        g_free(stdout_buf);
+        g_free(stderr_buf);
+        g_clear_error(&error);
+        zfs_run_drop(run, FALSE);
+        return;
+    }
+
+    /* Same warning the synchronous helper logged. A non-zero exit is
+     * not an error here: the status is handed to the checker. */
+    if (!ok)
+    {
+        g_warning("FsZfsModule: failed to run '%s' on %s: %s",
+                  run->cmdline,
+                  pod_remote_describe(self->host),
+                  error != NULL ? error->message : "unknown");
+        g_clear_error(&error);
+        g_free(stdout_buf);
+        g_free(stderr_buf);
+        stdout_buf = NULL;
+        status = -1;
+    }
+    else
+        g_free(stderr_buf);
+
+    if (run->step == 0)
+        check_pool_state(self, stdout_buf, status);
+    else
+        check_snapshots(self, stdout_buf, status);
+
+    g_object_unref(self);
+
+    if (run->step == 0)
+    {
+        run->step = 1;
+        zfs_launch_step(run);
+        return;
+    }
+
+    zfs_run_drop(run, TRUE);
+}
+
+static void
+zfs_launch_step(ZfsStepRun *run)
+{
+    PodFsZfsModule *self = NULL;
+    PodSourceWork  *work;
+    gchar          *wrapped;
+    guint           timeout_ms;
+    const gchar    *argv[4];
+
+    if (!zfs_run_live(run, &self))
+    {
+        zfs_run_drop(run, FALSE);
+        return;
+    }
+
+    g_free(run->cmdline);
+    run->cmdline = zfs_step_cmdline(self, run->step);
+    wrapped = pod_fs_zfs_wrap_cmdline(self, run->cmdline);
+    timeout_ms = self->command_timeout_ms;
+
+    argv[0] = "/bin/sh";
+    argv[1] = "-c";
+    argv[2] = wrapped;
+    argv[3] = NULL;
+
+    /*
+     * The timeout and the completion callback attach to the thread-default
+     * context. Push the engine context for the call. A spawn failure can
+     * complete and free @run before run_async returns, so the pop uses a
+     * ref taken before the call.
+     */
+    work = pod_source_work_ref(run->work);
+    pod_source_work_push(work);
+    pod_subprocess_run_async(argv, NULL, timeout_ms,
+                             pod_source_work_cancellable(work),
+                             zfs_step_done, run);
+    pod_source_work_pop(work);
+    pod_source_work_unref(work);
+    g_free(wrapped);
+    g_object_unref(self);
+}
+
+static void
+zfs_poll_begin(PodSourceWork *work, gpointer data, gpointer user_data)
+{
+    PodFsZfsModule *self = user_data;
+    ZfsStepRun     *run;
+
+    (void)data;
+
+    run = g_new0(ZfsStepRun, 1);
+    g_weak_ref_init(&run->module, self);
+    run->work = pod_source_work_ref(work);
+    run->generation = pod_source_work_generation(work);
+    run->step = 0;
+    zfs_launch_step(run);
+}
+
+static void
+zfs_poll_kick(PodFsZfsModule *self)
+{
+    if (!self->running || self->poll_work == NULL)
+        return;
+
+    pod_source_work_kick(self->poll_work, NULL, NULL);
+}
+
 static gboolean
 pod_fs_zfs_module_poll_cb(gpointer user_data)
 {
@@ -554,8 +716,7 @@ pod_fs_zfs_module_poll_cb(gpointer user_data)
     if (!self->running)
         return G_SOURCE_REMOVE;
 
-    check_pool_state(self);
-    check_snapshots(self);
+    zfs_poll_kick(self);
 
     return G_SOURCE_CONTINUE;
 }
@@ -583,6 +744,17 @@ pod_fs_zfs_module_start(PodEventSource  *source,
                     "FsZfsModule: no pool name specified");
         return FALSE;
     }
+
+    /*
+     * The poll flight belongs to this context. A NULL context is the
+     * global default, which is what the tests iterate and what a timeout
+     * with a NULL context attaches to. reset() lets a start after stop
+     * ignore a run that was cancelled.
+     */
+    if (self->poll_work == NULL)
+        self->poll_work = pod_source_work_new(context, zfs_poll_begin, self);
+    else
+        pod_source_work_reset(self->poll_work);
 
     /* Spawn zpool events -f -H to watch for pool-level events */
     if (g_strcmp0(self->pool_name, "*") == 0)
@@ -652,9 +824,13 @@ pod_fs_zfs_module_start(PodEventSource  *source,
         context, self->poll_interval_seconds,
         pod_fs_zfs_module_poll_cb, self);
 
-    /* Run initial poll to populate cached state */
-    check_pool_state(self);
-    check_snapshots(self);
+    /*
+     * First poll seeds last_pool_state and last_snapshots. It is no longer
+     * answered when start() returns: a failed first poll leaves the
+     * baseline unset and the next tick tries again. The event stream can
+     * emit before that baseline lands.
+     */
+    zfs_poll_kick(self);
 
     return TRUE;
 }
@@ -672,6 +848,14 @@ pod_fs_zfs_module_stop(PodEventSource *source)
 
     /* Remove poll timer */
     pod_source_clear(&self->poll_source);
+
+    /*
+     * Bump the generation and kill the poll child before tearing the
+     * event stream down. A result that arrives later sees the generation
+     * and drops, including one that completes from inside the cancel.
+     */
+    if (self->poll_work != NULL)
+        pod_source_work_stop(self->poll_work);
 
     if (self->events_cancel != NULL)
     {

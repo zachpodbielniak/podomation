@@ -956,6 +956,7 @@ test_stop_on_own_context(void)
     g_autoptr(PodFsBtrfsModule) m = NULL;
     g_autoptr(GSource) held = NULL;
     g_autoptr(GError) error = NULL;
+    gint64 end;
 
     m = pod_fs_btrfs_module_new("/nonexistent/btrfs");
     g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), context,
@@ -967,6 +968,17 @@ test_stop_on_own_context(void)
     pod_event_source_stop(POD_EVENT_SOURCE(m));
     g_assert_true(g_source_is_destroyed(held));
     g_assert_null(m->poll_source);
+
+    /*
+     * The cancelled poll completes on this context. Dropping it without
+     * a turn leaks the GTask and the run that was still out.
+     */
+    end = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+    while (g_get_monotonic_time() < end)
+    {
+        if (!g_main_context_iteration(context, FALSE))
+            g_usleep(5 * 1000);
+    }
 }
 
 int

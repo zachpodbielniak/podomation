@@ -37,6 +37,14 @@ pod sound = audio->new();
 *Event data:* =a{sv}= --- =sink= (default sink name), =volume= (=i=, percent),
 =muted= (=s=, ="true"/"false"=).
 
+=start()= returns before the first =pactl get-default-sink= / =wpctl get-volume=
+query is answered, so the monitoring line can name the sink as =?= and no
+baseline is stored yet. A failed or timed-out query leaves that baseline
+unset and emits nothing. A burst of subscribe lines collapses to the query
+already out plus one follow-up, and the last line's class is the one that
+runs. =get_status= and the handler actions still run =pactl= and =wpctl= on
+their caller, and =pactl subscribe= is still spawned on the caller.
+
 A =pactl subscribe= line is kept up to 64 KiB. A real line is one short sentence naming a device, and 64 KiB is hundreds of times that. The rest of a longer line is dropped and the prefix is still classified, so it does not become an event unless that prefix already is one. One warning is logged for the source, not one per line. A last line with no newline is still a line.
 
 --------------

@@ -415,6 +415,7 @@ pod_fs_zfs_module_finalize(GObject *object)
     g_free(self->host);
     g_free(self->user);
     g_free(self->last_pool_state);
+    g_clear_pointer(&self->poll_work, pod_source_work_unref);
 
     if (self->last_snapshots != NULL)
         g_ptr_array_unref(self->last_snapshots);
@@ -513,6 +514,8 @@ pod_fs_zfs_module_init(PodFsZfsModule *self)
     self->events_cancel         = NULL;
     self->cut_logged            = FALSE;
     self->poll_source           = NULL;
+    self->poll_work             = NULL;
+    self->command_timeout_ms    = FS_ZFS_COMMAND_TIMEOUT_MS;
     self->last_pool_state       = NULL;
     self->last_capacity         = 0;
     self->last_snapshots        = NULL;

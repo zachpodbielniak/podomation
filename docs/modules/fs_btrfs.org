@@ -51,7 +51,16 @@ aliases, =ProxyJump=, =IdentityFile= and agent forwarding all work. Pass
 whatever you would type after =ssh=.
 
 *Authentication must be non-interactive.* =BatchMode=yes= is forced on, because
-a password prompt would block the engine main loop and stop every other pod.
+a password prompt in a handler would block the engine main loop and stop
+every other pod.
+
+The poll (scrub, balance, device stats, capacity, subvolumes, in that
+order) no longer runs on that loop, and =start()= no longer waits for it.
+The first poll still only sets the baseline: nothing is emitted until a
+later poll differs. A failed or timed-out command leaves that step's
+state unchanged and the later steps still run; a balance with no output
+is still "not running". One poll at a time, and a tick while one is out
+is remembered once. The handlers still run their commands on the caller.
 
 Bind through the *pod* name; =fs_btrfs->start_scrub(...)= resolves to whichever
 fs_btrfs pod was declared first.
