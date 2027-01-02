@@ -165,62 +165,370 @@ get_string_param(GVariant *params, const gchar *key)
 }
 
 /*
- * Extract a boolean parameter from an a{sv} dict.
- * Returns default_val if not found.
+ * Reads the whole number @name of the a{sv} @params into @out, which keeps
+ * what it had when there is none. "12abc", "-1" and anything beyond a guint
+ * are refused rather than read as something else. The message names the
+ * argument and never the value: a misplaced argument may be a credential.
+ */
+static gboolean
+network_read_number(GVariant     *params,
+                    const gchar  *name,
+                    guint        *out,
+                    GError      **error)
+{
+    g_autoptr(GVariant) value = NULL;
+    guint64             number = 0;
+    gboolean            ok = FALSE;
+
+    value = g_variant_lookup_value(params, name, NULL);
+    if (value == NULL)
+        return TRUE;
+
+    if (g_variant_is_of_type(value, G_VARIANT_TYPE_STRING))
+    {
+        g_autofree gchar *text = NULL;
+
+        text = g_strstrip(g_variant_dup_string(value, NULL));
+        /* "" is how an omitted argument arrives. */
+        if (text[0] == '\0')
+            return TRUE;
+        ok = g_ascii_string_to_unsigned(text, 10, 0, G_MAXUINT, &number, NULL);
+    }
+    else if (g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32))
+    {
+        number = g_variant_get_uint32(value);
+        ok = TRUE;
+    }
+    else if (g_variant_is_of_type(value, G_VARIANT_TYPE_UINT64))
+    {
+        number = g_variant_get_uint64(value);
+        ok = number <= G_MAXUINT;
+    }
+    else if (g_variant_is_of_type(value, G_VARIANT_TYPE_INT32))
+    {
+        ok = g_variant_get_int32(value) >= 0;
+        number = ok ? (guint64)g_variant_get_int32(value) : 0;
+    }
+    else if (g_variant_is_of_type(value, G_VARIANT_TYPE_INT64))
+    {
+        ok = g_variant_get_int64(value) >= 0 &&
+             g_variant_get_int64(value) <= G_MAXUINT;
+        number = ok ? (guint64)g_variant_get_int64(value) : 0;
+    }
+
+    if (!ok)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "'%s' must be a whole number from 0 to %u",
+                    name, G_MAXUINT);
+        return FALSE;
+    }
+
+    *out = (guint)number;
+    return TRUE;
+}
+
+/* The same for a switch: true/false, yes/no or 1/0, in any case. */
+static gboolean
+network_read_switch(GVariant     *params,
+                    const gchar  *name,
+                    gboolean     *out,
+                    GError      **error)
+{
+    g_autoptr(GVariant) value = NULL;
+
+    value = g_variant_lookup_value(params, name, NULL);
+    if (value == NULL)
+        return TRUE;
+
+    if (g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN))
+    {
+        *out = g_variant_get_boolean(value);
+        return TRUE;
+    }
+    if (g_variant_is_of_type(value, G_VARIANT_TYPE_STRING))
+    {
+        const gchar *text = g_variant_get_string(value, NULL);
+
+        if (text[0] == '\0')
+            return TRUE;
+        if (g_ascii_strcasecmp(text, "true") == 0 ||
+            g_ascii_strcasecmp(text, "yes") == 0 ||
+            g_strcmp0(text, "1") == 0)
+        {
+            *out = TRUE;
+            return TRUE;
+        }
+        if (g_ascii_strcasecmp(text, "false") == 0 ||
+            g_ascii_strcasecmp(text, "no") == 0 ||
+            g_strcmp0(text, "0") == 0)
+        {
+            *out = FALSE;
+            return TRUE;
+        }
+    }
+
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                "'%s' must be true/false, yes/no or 1/0", name);
+    return FALSE;
+}
+
+/*
+ * Extract a boolean parameter from an a{sv} dict, which
+ * network_check_params() has already accepted.
  */
 static gboolean
 get_bool_param(GVariant *params, const gchar *key, gboolean default_val)
 {
-    const gchar *str_val = NULL;
+    gboolean value = default_val;
 
-    if (params == NULL)
-        return default_val;
-
-    /* Try boolean first */
-    {
-        gboolean bval = default_val;
-        if (g_variant_lookup(params, key, "b", &bval))
-            return bval;
-    }
-
-    /* Try string "true"/"false" */
-    if (g_variant_lookup(params, key, "&s", &str_val))
-    {
-        if (g_ascii_strcasecmp(str_val, "true") == 0)
-            return TRUE;
-        if (g_ascii_strcasecmp(str_val, "false") == 0)
-            return FALSE;
-    }
-
-    return default_val;
+    if (params != NULL)
+        network_read_switch(params, key, &value, NULL);
+    return value;
 }
 
 /*
- * Extract a uint parameter from an a{sv} dict.
- * Returns default_val if not found.
+ * Extract a number from an a{sv} dict, which network_check_params() has
+ * already accepted. 0 asks for the default.
  */
 static guint
 get_uint_param(GVariant *params, const gchar *key, guint default_val)
 {
-    guint32 uval = 0;
-    gint64  ival = 0;
-    const gchar *str_val = NULL;
+    guint value = 0;
 
-    if (params == NULL)
-        return default_val;
+    if (params != NULL)
+        network_read_number(params, key, &value, NULL);
+    return value > 0 ? value : default_val;
+}
 
-    if (g_variant_lookup(params, key, "u", &uval))
-        return uval;
-    if (g_variant_lookup(params, key, "x", &ival))
-        return (guint)ival;
-    if (g_variant_lookup(params, key, "&s", &str_val))
+/* Whether @name is an HTTP token (RFC 9110), as a method or a header name
+ * has to be: anything else can start another line of the request. */
+static gboolean
+network_is_token(const gchar *name)
+{
+    const gchar *p;
+
+    if (name == NULL || name[0] == '\0')
+        return FALSE;
+    for (p = name; *p != '\0'; p++)
     {
-        gint64 parsed = g_ascii_strtoll(str_val, NULL, 10);
-        if (parsed > 0)
-            return (guint)parsed;
+        if (!g_ascii_isalnum(*p) && strchr("!#$%&'*+-.^_`|~", *p) == NULL)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean
+network_has_newline(const gchar *text)
+{
+    return text != NULL && strpbrk(text, "\r\n") != NULL;
+}
+
+/*
+ * Whether the JSON @text writes a NUL as \u0000. json-glib would hand over
+ * the string cut short there, with nothing to tell it by.
+ */
+static gboolean
+network_json_writes_nul(const gchar *text)
+{
+    const gchar *p;
+
+    for (p = text; *p != '\0'; p++)
+    {
+        if (*p != '\\' || p[1] == '\0')
+            continue;
+        if (strncmp(p + 1, "u0000", 5) == 0)
+            return TRUE;
+        p++;   /* the escaped character starts no escape of its own */
+    }
+    return FALSE;
+}
+
+/*
+ * The string argument @name, NULL in @out when it is absent or "". A dict
+ * may hold something else, which would be passed over without a word.
+ */
+static gboolean
+network_read_string(GVariant     *params,
+                    const gchar  *name,
+                    const gchar **out,
+                    GError      **error)
+{
+    g_autoptr(GVariant) value = NULL;
+
+    *out = NULL;
+    value = g_variant_lookup_value(params, name, NULL);
+    if (value == NULL)
+        return TRUE;
+    if (!g_variant_is_of_type(value, G_VARIANT_TYPE_STRING))
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "'%s' must be a string", name);
+        return FALSE;
+    }
+    /* Borrowed from @params, which holds the value too. */
+    if (g_variant_get_string(value, NULL)[0] != '\0')
+        *out = g_variant_get_string(value, NULL);
+    return TRUE;
+}
+
+/*
+ * The headers argument, looked at before a request is made of it. What
+ * cannot be applied as written fails the call: the request would otherwise
+ * go out without what the rule gives it, which may be its credential.
+ * Runs on the worker thread, as the parsing of it can take a while.
+ * No message repeats anything of a value.
+ */
+static gboolean
+network_check_headers(GVariant  *params,
+                      GError   **error)
+{
+    g_autoptr(JsonParser) parser = NULL;
+    g_autoptr(GList)      members = NULL;
+    const gchar          *text = NULL;
+    const gchar          *problem = NULL;
+    JsonNode             *root;
+    JsonObject           *object;
+    GList                *l;
+
+    if (!network_read_string(params, "headers", &text, error))
+        return FALSE;
+    if (text == NULL)
+        return TRUE;
+
+    if (network_json_writes_nul(text))
+        problem = "has a NUL in it";
+    else if ((parser = network_json_parse(text)) == NULL)
+        problem = "is no JSON that can be read";
+    else if ((root = json_parser_get_root(parser)) == NULL ||
+             !JSON_NODE_HOLDS_OBJECT(root))
+        problem = "is no JSON object";
+
+    if (problem != NULL)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "'headers' %s", problem);
+        return FALSE;
     }
 
-    return default_val;
+    object = json_node_get_object(root);
+    members = json_object_get_members(object);
+    for (l = members; l != NULL; l = l->next)
+    {
+        const gchar *name = l->data;
+        JsonNode    *node = json_object_get_member(object, name);
+
+        if (!network_is_token(name))
+        {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                                "'headers' has a name that is no HTTP "
+                                "token");
+            return FALSE;
+        }
+        if (!JSON_NODE_HOLDS_VALUE(node) ||
+            json_node_get_value_type(node) != G_TYPE_STRING ||
+            network_has_newline(json_node_get_string(node)))
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                        "'headers': the value of %s must be a string "
+                        "without CR or LF", name);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+/*
+ * What can be said against a call's arguments without parsing anything
+ * large, before any of it is used. The headers are looked at on the worker
+ * thread: network_check_headers().
+ */
+static gboolean
+network_check_params(const gchar  *event_name,
+                     GVariant     *params,
+                     GError      **error)
+{
+    const gchar *auth_type    = NULL;
+    const gchar *auth_value   = NULL;
+    const gchar *auth_header  = NULL;
+    const gchar *content_type = NULL;
+    const gchar *method       = NULL;
+    const gchar *field_name   = NULL;
+    const gchar *file_path    = NULL;
+    const gchar *problem      = NULL;
+    guint        number       = 0;
+    gboolean     follow       = TRUE;
+
+    if (!network_read_number(params, "timeout", &number, error) ||
+        !network_read_number(params, "max_pages", &number, error) ||
+        !network_read_switch(params, "follow_redirects", &follow, error) ||
+        !network_read_string(params, "auth_type", &auth_type, error) ||
+        !network_read_string(params, "auth_value", &auth_value, error) ||
+        !network_read_string(params, "auth_header", &auth_header, error) ||
+        !network_read_string(params, "content_type", &content_type, error))
+        return FALSE;
+
+    if (auth_type == NULL && auth_value != NULL)
+        problem = "'auth_value' is given without 'auth_type'";
+    else if (auth_type != NULL && auth_value == NULL)
+        problem = "'auth_type' is given without 'auth_value'";
+    else if (auth_type != NULL &&
+             g_ascii_strcasecmp(auth_type, "bearer") != 0 &&
+             g_ascii_strcasecmp(auth_type, "basic") != 0 &&
+             g_ascii_strcasecmp(auth_type, "api_key") != 0)
+        problem = "'auth_type' must be bearer, basic or api_key";
+    /* basic is sent encoded, so whatever is in it stays in it. */
+    else if (auth_type != NULL &&
+             g_ascii_strcasecmp(auth_type, "basic") != 0 &&
+             network_has_newline(auth_value))
+        problem = "'auth_value' must not hold CR or LF";
+    else if (auth_header != NULL && !network_is_token(auth_header))
+        problem = "'auth_header' is no HTTP header name";
+    else if (network_has_newline(content_type))
+        problem = "'content_type' must not hold CR or LF";
+    else if (g_strcmp0(event_name, "http_request") == 0)
+    {
+        if (!network_read_string(params, "method", &method, error))
+            return FALSE;
+        if (method != NULL && !network_is_token(method))
+            problem = "'method' is no HTTP method";
+    }
+    else if (g_strcmp0(event_name, "upload") == 0)
+    {
+        g_autofree gchar *basename = NULL;
+
+        if (!network_read_string(params, "field_name", &field_name, error) ||
+            !network_read_string(params, "file_path", &file_path, error))
+            return FALSE;
+        /* Both are written into the headers of the multipart body. */
+        basename = file_path != NULL ? g_path_get_basename(file_path) : NULL;
+        if (network_has_newline(field_name))
+            problem = "'field_name' must not hold CR or LF";
+        else if (network_has_newline(basename))
+            problem = "'file_path' must not name a file with CR or LF";
+    }
+
+    if (problem != NULL)
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            problem);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* @url as it may be written to the log: without user and password. */
+static gchar *
+network_url_for_log(const gchar *url)
+{
+    g_autoptr(GUri) uri = NULL;
+
+    if (url == NULL || strchr(url, '@') == NULL)
+        return g_strdup(url);
+    uri = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
+    if (uri == NULL)
+        return g_strdup("(a URL that cannot be read)");
+    return g_uri_to_string_partial(uri, G_URI_HIDE_USERINFO);
 }
 
 /*
@@ -759,6 +1067,8 @@ network_job_work(gpointer       data,
     NetworkJob *job = data;
     GVariant   *answer;
 
+    if (!network_check_headers(job->params, error))
+        return NULL;
     answer = job->work(job, cancellable, error);
     /* Put together here, on this thread, so that the engine's has nothing
      * left to do with the text but to take the variant. */
@@ -784,6 +1094,7 @@ network_run(PodNetworkModule *self,
     GVariant          *answer = NULL;
     NetworkJob        *job;
     NetworkHold       *hold;
+    g_autofree gchar  *shown = NULL;
     guint              timeout;
     gboolean           answered;
 
@@ -812,9 +1123,11 @@ network_run(PodNetworkModule *self,
 
     /* Given up by the engine: nothing is wrong with the server. */
     if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        g_debug("Network: %s %s given up", method, url);
+        g_debug("Network: %s %s given up", method,
+                shown = network_url_for_log(url));
     else
-        g_warning("Network: %s %s failed - %s", method, url, error->message);
+        g_warning("Network: %s %s failed - %s", method,
+                  shown = network_url_for_log(url), error->message);
     return NULL;
 }
 
@@ -828,8 +1141,12 @@ network_job_message(NetworkJob   *job,
     SoupMessage *msg = create_http_message(method, url, job->params);
 
     if (msg == NULL)
+    {
+        g_autofree gchar *shown = network_url_for_log(url);
+
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
-                    "invalid URL '%s'", url);
+                    "invalid URL '%s'", shown);
+    }
     return msg;
 }
 
@@ -1252,8 +1569,12 @@ http_request_work(NetworkJob    *job,
     if (text == NULL)
         return NULL;
 
-    g_debug("Network: %s %s -> %u", job->method, job->url,
-            soup_message_get_status(msg));
+    {
+        g_autofree gchar *shown = network_url_for_log(job->url);
+
+        g_debug("Network: %s %s -> %u", job->method, shown,
+                soup_message_get_status(msg));
+    }
     return build_http_response(msg, text);
 }
 
@@ -1580,8 +1901,10 @@ upload_work(NetworkJob    *job,
             : POD_HTTP_NO_CREDENTIALS);
     if (msg == NULL)
     {
+        g_autofree gchar *shown = network_url_for_log(job->url);
+
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
-                    "invalid URL '%s'", job->url);
+                    "invalid URL '%s'", shown);
         return NULL;
     }
     apply_auth_headers(msg, job->params);
@@ -1596,8 +1919,12 @@ upload_work(NetworkJob    *job,
     if (text == NULL)
         return NULL;
 
-    g_debug("Network: UPLOAD %s -> %u", job->url,
-            soup_message_get_status(msg));
+    {
+        g_autofree gchar *shown = network_url_for_log(job->url);
+
+        g_debug("Network: UPLOAD %s -> %u", shown,
+                soup_message_get_status(msg));
+    }
     return build_http_response(msg, text);
 }
 
@@ -1651,7 +1978,7 @@ oauth2_refresh_work(NetworkJob    *job,
     if (msg == NULL)
     {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
-                    "invalid token_url '%s'", job->url);
+                    "invalid token_url");
         return NULL;
     }
 
@@ -1863,6 +2190,30 @@ url_with_param(const gchar *url,
                            strchr(url, '?') != NULL ? "&" : "?", name, value);
 }
 
+/* The port of @uri, the scheme's own if it names none. */
+static gint
+uri_port(GUri *uri)
+{
+    if (g_uri_get_port(uri) != -1)
+        return g_uri_get_port(uri);
+    return g_ascii_strcasecmp(g_uri_get_scheme(uri), "https") == 0 ? 443 : 80;
+}
+
+/* Whether @one and @other have the same scheme, host and port. */
+static gboolean
+same_origin(const gchar *one,
+            const gchar *other)
+{
+    g_autoptr(GUri) a = g_uri_parse(one, G_URI_FLAGS_NONE, NULL);
+    g_autoptr(GUri) b = g_uri_parse(other, G_URI_FLAGS_NONE, NULL);
+
+    return a != NULL && b != NULL &&
+           g_uri_get_host(a) != NULL && g_uri_get_host(b) != NULL &&
+           g_ascii_strcasecmp(g_uri_get_scheme(a), g_uri_get_scheme(b)) == 0 &&
+           g_ascii_strcasecmp(g_uri_get_host(a), g_uri_get_host(b)) == 0 &&
+           uri_port(a) == uri_port(b);
+}
+
 /*
  * Where the page after the one that @msg was answered with is: @next is
  * NULL if there is none. @offset is that of this page, and is then the next
@@ -1888,7 +2239,23 @@ paginate_next_url(NetworkJob   *job,
     *next = NULL;
     if (g_strcmp0(strategy, "link_header") == 0)
     {
-        *next = extract_link_header_next(msg);
+        g_autofree gchar *link = extract_link_header_next(msg);
+
+        /*
+         * The server names the next page, and it is asked for with the
+         * same credential: only where that came from in the first place,
+         * for the reason a redirect is not followed.
+         */
+        if (link != NULL &&
+            request_carries_credentials(job->url, job->params) &&
+            !same_origin(job->url, link))
+        {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "the next page is on another server; a request "
+                                "with a credential does not go there");
+            return FALSE;
+        }
+        *next = (gchar *)g_steal_pointer(&link);
         return TRUE;
     }
 
@@ -2082,9 +2449,18 @@ handler_name_to_method(const gchar *handler_name)
 /* PodEventHandler interface                                          */
 /* ------------------------------------------------------------------ */
 
+static const PodHandlerParamInfo *
+pod_network_module_get_handler_params(PodEventHandler *self,
+                                      const gchar     *handler_name,
+                                      guint           *n_params);
+
 /*
- * Compatibility shim: accept params as either a{sv} dict or
- * old-style tuple/string and normalize to a{sv}.
+ * Accepts params as either a{sv} dict, or the tuple the engine makes of a
+ * rule's arguments, or a lone string, and normalizes to a{sv}.
+ *
+ * The tuple is in the order of the handler's declared parameters, for a
+ * named call as much as for a positional one, so child i is parameter i of
+ * that declaration. "" is how an argument that was left out arrives.
  */
 static GVariant *
 normalize_params(const gchar *event_name,
@@ -2097,35 +2473,44 @@ normalize_params(const gchar *event_name,
         return g_variant_ref(params);
     }
 
-    /* Legacy: tuple of strings for http_get / http_post */
     if (params != NULL && g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE))
     {
-        GVariantBuilder builder;
-        gsize n = g_variant_n_children(params);
+        const PodHandlerParamInfo *declared;
+        GVariantBuilder            builder;
+        guint                      n_declared = 0;
+        guint                      i;
 
+        /* The declaration is the same for every instance. */
+        declared = pod_network_module_get_handler_params(NULL, event_name,
+                                                         &n_declared);
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
-        /*
-         * A "v" in g_variant_builder_add() takes its own reference to a
-         * value that is not floating, and a child from
-         * g_variant_get_child_value() is not, so each child is released
-         * here whether or not it was added. Releasing it only when it
-         * was not added leaked the url and the body of every legacy
-         * tuple call (VENTURE #732, found by LeakSanitizer).
-         */
-        if (n > 0)
+        for (i = 0; i < n_declared && i < g_variant_n_children(params); i++)
         {
-            GVariant *v0 = g_variant_get_child_value(params, 0);
-            if (g_variant_is_of_type(v0, G_VARIANT_TYPE_STRING))
-                g_variant_builder_add(&builder, "{sv}", "url", v0);
-            g_variant_unref(v0);
-        }
-        if (n > 1 && g_strcmp0(event_name, "http_get") != 0)
-        {
-            GVariant *v1 = g_variant_get_child_value(params, 1);
-            if (g_variant_is_of_type(v1, G_VARIANT_TYPE_STRING))
-                g_variant_builder_add(&builder, "{sv}", "body", v1);
-            g_variant_unref(v1);
+            /*
+             * A "v" in g_variant_builder_add() takes its own reference to
+             * a value that is not floating, so the child is released here
+             * whether or not it was added (VENTURE #732).
+             */
+            g_autoptr(GVariant) child = g_variant_get_child_value(params, i);
+
+            if (!g_variant_is_of_type(child, G_VARIANT_TYPE_STRING) ||
+                g_variant_get_string(child, NULL)[0] == '\0')
+                continue;
+
+            /*
+             * http_get has never sent a body from a rule, and a rule that
+             * has a second word there must not start to.
+             */
+            if (g_strcmp0(event_name, "http_get") == 0 &&
+                g_strcmp0(declared[i].name, "body") == 0)
+            {
+                g_warning("Network: http_get does not send 'body'; use "
+                          "http_request(method: \"GET\") for that");
+                continue;
+            }
+
+            g_variant_builder_add(&builder, "{sv}", declared[i].name, child);
         }
         return g_variant_builder_end(&builder);
     }
@@ -2168,6 +2553,18 @@ pod_network_module_handle_event(PodEventHandler  *handler,
 
     /* Normalize params to a{sv} */
     norm_params = g_variant_take_ref(normalize_params(event_name, params));
+
+    {
+        g_autoptr(GError) refused = NULL;
+
+        if (!network_check_params(event_name, norm_params, &refused))
+        {
+            g_warning("Network: %s: %s", event_name, refused->message);
+            if (result != NULL) *result = NULL;
+            g_variant_unref(norm_params);
+            return FALSE;
+        }
+    }
 
     /* Special handlers */
     if (g_strcmp0(event_name, "download") == 0)
@@ -2441,7 +2838,12 @@ pod_network_module_get_help(PodModule *module)
         "  auth_value       (string, optional)  Token/credentials/key value\n"
         "  auth_header      (string, optional)  Header name for api_key auth\n"
         "  timeout          (integer, optional) Per-request timeout (seconds)\n"
-        "  follow_redirects (string, optional)  true/false (default true)\n"
+        "  follow_redirects (string, optional)  true/false, yes/no, 1/0\n"
+        "                                       (default true)\n"
+        "\n"
+        "  Positional arguments are taken in the order above. http_get does\n"
+        "  not send a body. A value that cannot be read fails the call.\n"
+        "  JSON cannot be written in a rule; give headers as \"${VAR}\".\n"
         "\n"
         "REDIRECTS\n"
         "  A request carrying a credential -- auth_type/auth_value, user:pass@\n"
@@ -2463,13 +2865,13 @@ pod_network_module_get_help(PodModule *module)
         "  pod hc = timer_event->new(30000);\n"
         "  hc->on_tick => network->http_get(\n"
         "    url: \"https://api.example.com/health\",\n"
-        "    auth_type: \"bearer\", auth_value: \"my-token\");\n"
+        "    auth_type: \"bearer\", auth_value: \"${API_TOKEN}\");\n"
         "\n"
         "  # PUT JSON data\n"
         "  pod fw = inotify_event->new(\"/tmp/data\");\n"
         "  fw->on_create => network->http_put(\n"
         "    url: \"https://api.example.com/resource\",\n"
-        "    body: '{\"key\": \"value\"}',\n"
+        "    body: \"${RESOURCE_JSON}\",\n"
         "    content_type: \"application/json\");\n"
         "\n"
         "  # Download a file\n"

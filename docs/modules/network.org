@@ -14,13 +14,25 @@ and triggering remote actions.
 :PROPERTIES:
 :CUSTOM_ID: handler-actions
 :END:
-*** =http_get=
+Arguments are given by name, in any order, or by position, in the order of these tables. The two cannot be mixed in one call. An argument that is left out, or is empty (=\"\"=), is absent.
+
+*** =http_get=, =http_post=, =http_put=, =http_delete=, =http_patch=, =http_head=, =http_options=
 :PROPERTIES:
 :CUSTOM_ID: http_get
 :END:
-Perform an HTTP GET request.
+| Position | Name               | Description                                          |
+|----------+--------------------+------------------------------------------------------|
+| 0        | =url=              | Target URL (required)                                |
+| 1        | =body=             | Request body. =http_get= does not send one, see below |
+| 2        | =content_type=     | Content-Type of the body                             |
+| 3        | =headers=          | A JSON object of names and values, see [[#headers][Headers]]      |
+| 4        | =auth_type=        | =bearer=, =basic= or =api_key=                       |
+| 5        | =auth_value=       | Token, =user:password= or key                        |
+| 6        | =auth_header=      | Header for =api_key= (default =X-API-Key=)           |
+| 7        | =timeout=          | Seconds, a whole number; 0 is the module's            |
+| 8        | =follow_redirects= | =true= / =false=, =yes= / =no=, =1= / =0=            |
 
-*Parameters:* =s= --- URL
+=http_get= ignores =body=, by name or by position, and warns. For a GET with a body use =http_request(method: \"GET\", ...)=.
 
 *Result:* =a{sv}=
 
@@ -30,20 +42,66 @@ Perform an HTTP GET request.
 | =message_body=    | =s=     | Response body                     |
 | =response_header= | =a{ss}= | Response headers as a string dict |
 
-*** =http_post=
+*** =http_request=
 :PROPERTIES:
-:CUSTOM_ID: http_post
+:CUSTOM_ID: http_request
 :END:
-Perform an HTTP POST request.
+=method= (required, position 0), then the arguments of the table above from =url= on, one position later. Same result.
 
-*Parameters:* positional tuple --- =(url, body)=
+*** =download=
+:PROPERTIES:
+:CUSTOM_ID: download
+:END:
+In order: =url=, =output_path= (both required), =auth_type=, =auth_value=, =auth_header=.
 
-| Position | Type | Description  |
-|----------+------+--------------|
-| 0        | =s=  | URL          |
-| 1        | =s=  | Request body |
+*** =upload=
+:PROPERTIES:
+:CUSTOM_ID: upload
+:END:
+In order: =url=, =file_path= (both required), =field_name= (default =file=), =auth_type=, =auth_value=, =auth_header=.
 
-*Result:* same as =http_get=
+*** =oauth2_refresh=
+:PROPERTIES:
+:CUSTOM_ID: oauth2_refresh
+:END:
+In order: =token_url=, =client_id=, =client_secret=, =refresh_token= (all required), =scope=. The values are put into the form body as they are, without URL encoding.
+
+*** =paginate=
+:PROPERTIES:
+:CUSTOM_ID: paginate-arguments
+:END:
+In order: =url=, =strategy= (=link_header=, =cursor= or =offset=; both required), =max_pages= (default 10), =cursor_param=, =cursor_path=, =auth_type=, =auth_value=, =auth_header=.
+
+A request with a credential does not follow a =Link= to another scheme, host or port; the handler fails.
+
+--------------
+
+** Headers
+:PROPERTIES:
+:CUSTOM_ID: headers
+:END:
+*JSON cannot be written in a rule yet.* Braces in a string are read as a reference, so =headers: \"{\\\"X-A\\\": \\\"b\\\"}\"= is empty by the time it arrives. Take the object from an environment variable:
+
+: export API_HEADERS='{"X-Team": "ops"}'
+
+and write =headers: \"${API_HEADERS}\"=. An event field that holds a whole JSON object works too: =headers: \"{event->headers}\"=.
+
+*Warning:* an object taken whole from an event lets whoever sends the event choose every header of the request, =Host= and =Authorization= among them. Do it only with a source you trust.
+
+An unset variable, or a field that is not there, gives an empty argument, which is an absent one: the request goes out without the headers. With =interpolation_strict= set, an unset variable fails the call instead.
+
+--------------
+
+** Arguments that fail a call
+:PROPERTIES:
+:CUSTOM_ID: arguments-that-fail
+:END:
+Nothing is sent, and the log names the argument and not its value, when:
+
+- =timeout= or =max_pages= is not a whole number from 0 up, or =follow_redirects= is no switch;
+- =auth_type= is unknown, or =auth_type= or =auth_value= is given without the other;
+- =headers= is no JSON object, has a name that is no HTTP token or a value that is not a string, or has CR, LF or NUL, written out or as =\\u000a= and the like;
+- =auth_value= (=bearer=, =api_key=), =content_type= or =field_name= holds CR or LF, =file_path= names a file with one, or =auth_header= or =method= is no HTTP token.
 
 --------------
 
@@ -123,12 +181,27 @@ modules:
 :PROPERTIES:
 :CUSTOM_ID: example
 :END:
-#+begin_example
-# Poll a health endpoint every minute
-ticker = timer_event->new(60000);
-ticker->on_tick => network->http_get("http://localhost:8080/health");
+The tests run these.
 
-# Post sensor data on file change
-sensor = inotify_event->new("/tmp/sensor.json");
-sensor->on_modify => network->http_post("https://api.example.com/ingest", "data");
-#+end_example
+Poll a health endpoint every minute, with a token from the environment:
+
+#+begin_src podomation
+pod ticker = timer->new(60000);
+ticker->on_tick => network->http_get(url: "https://api.example.com/health",
+    auth_type: "bearer", auth_value: "${API_TOKEN}", timeout: 5);
+#+end_src
+
+Post to an endpoint, by position:
+
+#+begin_src podomation
+pod ticker = timer->new(60000);
+ticker->on_tick => network->http_post("https://api.example.com/ingest", "data");
+#+end_src
+
+Send headers from the environment:
+
+#+begin_src podomation
+pod ticker = timer->new(60000);
+ticker->on_tick => network->http_get(url: "https://api.example.com/items",
+    headers: "${API_HEADERS}", follow_redirects: false);
+#+end_src

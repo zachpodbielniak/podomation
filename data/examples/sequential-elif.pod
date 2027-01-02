@@ -41,7 +41,7 @@ pod t = timer->new(30000);
 # ------------------------------------------------------------------
 # First authenticate, then fan out requests in parallel, then log.
 {
-    res auth := t->on_tick => network->http_post("https://api.example.com/login", "{}");
+    res auth := t->on_tick => network->http_post("https://api.example.com/login");
 
     parallel {
         t->on_tick => network->http_get("https://api.example.com/users");

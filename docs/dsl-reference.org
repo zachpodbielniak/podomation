@@ -809,7 +809,7 @@ A sequential block groups statements to execute in order, with each statement co
 #+begin_example
 pod t = timer->new(30000);
 {
-    res auth := t->on_tick => network->http_post("https://api.example.com/login", "{}");
+    res auth := t->on_tick => network->http_post("https://api.example.com/login");
     res data := t->on_tick => network->http_get("https://api.example.com/data");
     t->on_tick => print->string_line("Fetched data: {data->body}");
 };
@@ -819,7 +819,7 @@ pod t = timer->new(30000);
 
 #+begin_example
 {
-    res token := t->on_tick => network->http_post("https://api.example.com/auth", "{}");
+    res token := t->on_tick => network->http_post("https://api.example.com/auth");
     parallel {
         t->on_tick => network->http_get("https://api.example.com/users");
         t->on_tick => network->http_get("https://api.example.com/orders");

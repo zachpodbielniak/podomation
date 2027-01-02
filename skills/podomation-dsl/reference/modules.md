@@ -85,7 +85,7 @@ below.
 | `http` | dual | serve endpoints and make requests |
 | `print` | handler | stdout — `print->string_line(...)` |
 | `log` | handler | `write_info` / `write_warning` / `write_error` / `write_debug` |
-| `network` | handler | `http_get` / `http_post` |
+| `network` | handler | `http_get` / `http_post` / `http_request` / `download` ...; JSON cannot be written in a rule, see `docs/modules/network.org` |
 | `shell` | handler | run commands and capture output |
 | `state_store` | handler | persist values across events |
 

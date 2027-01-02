@@ -81,7 +81,7 @@ A bare `{ }` block runs its statements in order, each completing before the next
 pod t = timer->new(30000);
 
 {
-    res auth := t->on_tick => network->http_post("https://api.example.com/login", "{}");
+    res auth := t->on_tick => network->http_post("https://api.example.com/login");
     t->on_tick => log->write_info("authenticated: {auth->status_code}");
 
     parallel {
@@ -212,7 +212,7 @@ t->on_tick => log->write_info("env={deploy_env} kernel={kernel} host=$(hostname 
 
 ```pod
 pod t = timer->new(1000);
-res session := persist t->on_tick => network->http_post("https://api.example.com/session", "{}");
+res session := persist t->on_tick => network->http_post("https://api.example.com/session");
 
 t->on_tick => log->write_info("session still: {session->status_code}");
 ```

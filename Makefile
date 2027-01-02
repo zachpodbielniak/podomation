@@ -179,6 +179,10 @@ $(OUTDIR)/tests/test-ai-codex-cli-module $(OUTDIR)/tests/test-ai-cursor-module $
 $(OUTDIR)/tests/test-network-hostile: $(TESTDIR)/test-network-hostile.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
 
+# The network module, called from rules
+$(OUTDIR)/tests/test-network-rules: $(TESTDIR)/test-network-rules.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
+	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(LDFLAGS)
+
 # The network, nats and two ai modules, dispatched to by an engine
 $(OUTDIR)/tests/test-parking-modules: $(TESTDIR)/test-parking-modules.c $(TEST_MOCK_OBJS) $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -MMD -MP -MF $@.d $< $(TEST_MOCK_OBJS) -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)

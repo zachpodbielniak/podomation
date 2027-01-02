@@ -205,6 +205,13 @@ key_is_sensitive(const gchar *key)
     if (key == NULL)
         return FALSE;
 
+    /*
+     * "headers" is where a rule puts Authorization and the like. Only the
+     * whole word: a response_header is what a trace is read for.
+     */
+    if (g_ascii_strcasecmp(key, "headers") == 0)
+        return TRUE;
+
     lower = g_ascii_strdown(key, -1);
     for (kw = redact_keywords; *kw != NULL; kw++)
     {
