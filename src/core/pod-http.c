@@ -471,6 +471,282 @@ pod_http_send_and_read_bounded_finish(SoupSession   *session,
     return g_task_propagate_pointer(G_TASK(result), error);
 }
 
+/* --- How much of a request a listener takes --- */
+
+#define BODY_LOG_INTERVAL   (60 * G_USEC_PER_SEC)
+#define BODY_LINGER_SECONDS (5)
+#define BODY_LINGER_BYTES   ((gsize)64 * 1024 * 1024)
+
+/* What a server knows of its limit. */
+typedef struct
+{
+    GWeakRef  module;
+    gchar    *name;
+    gint64    logged;    /* when a refusal was last logged, or 0 */
+    guint     unlogged;  /* refusals since then */
+} BodyLimit;
+
+/* A connection that was refused, and is being let go of. */
+typedef struct
+{
+    GIOStream    *stream;
+    GCancellable *cancellable;
+    GSource      *deadline;
+    gsize         discarded;
+    gchar         buffer[8192];
+} Refused;
+
+static const gchar refusal_text[] =
+    "HTTP/1.1 413 Content Too Large\r\n"
+    "Content-Type: text/plain\r\n"
+    "Content-Length: 17\r\n"
+    "Connection: close\r\n"
+    "\r\n"
+    "Content Too Large";
+
+static void
+body_limit_free(gpointer data)
+{
+    BodyLimit *limit = data;
+
+    g_weak_ref_clear(&limit->module);
+    g_free(limit->name);
+    g_free(limit);
+}
+
+static void
+refused_free(Refused *refused)
+{
+    g_source_destroy(refused->deadline);
+    g_source_unref(refused->deadline);
+    /* Closing a socket does not wait for anything. */
+    g_io_stream_close_async(refused->stream, G_PRIORITY_DEFAULT, NULL,
+                            NULL, NULL);
+    g_object_unref(refused->stream);
+    g_object_unref(refused->cancellable);
+    g_free(refused);
+}
+
+static gboolean
+refused_deadline_cb(gpointer data)
+{
+    g_cancellable_cancel(((Refused *)data)->cancellable);
+    return G_SOURCE_REMOVE;
+}
+
+static void refused_discard(Refused *refused);
+
+static void
+refused_discarded_cb(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Refused *refused = data;
+    gssize   got;
+
+    got = g_input_stream_read_finish(G_INPUT_STREAM(source), result, NULL);
+    if (got > 0)
+        refused->discarded += (gsize)got;
+    if (got <= 0 || refused->discarded > BODY_LINGER_BYTES)
+        refused_free(refused);
+    else
+        refused_discard(refused);
+}
+
+static void
+refused_discard(Refused *refused)
+{
+    g_input_stream_read_async(g_io_stream_get_input_stream(refused->stream),
+                              refused->buffer, sizeof(refused->buffer),
+                              G_PRIORITY_DEFAULT, refused->cancellable,
+                              refused_discarded_cb, refused);
+}
+
+static void
+refused_written_cb(GObject *source, GAsyncResult *result, gpointer data)
+{
+    Refused *refused = data;
+    GSocket *socket;
+
+    if (!g_output_stream_write_all_finish(G_OUTPUT_STREAM(source), result,
+                                          NULL, NULL))
+    {
+        refused_free(refused);
+        return;
+    }
+    /* The answer is the last of what is sent. */
+    socket = g_object_get_data(G_OBJECT(refused->stream), "GSocket");
+    if (socket != NULL)
+        g_socket_shutdown(socket, FALSE, TRUE, NULL);
+    refused_discard(refused);
+}
+
+static void
+body_limit_log(BodyLimit *limit, guint max_bytes)
+{
+    gint64 now = g_get_monotonic_time();
+
+    if (limit->logged != 0 && now - limit->logged < BODY_LOG_INTERVAL)
+    {
+        limit->unlogged++;
+        return;
+    }
+    g_warning("%s: refused a request body of more than %u bytes "
+              "(max_body_bytes); %u more since the last report",
+              limit->name, max_bytes, limit->unlogged);
+    limit->logged   = now;
+    limit->unlogged = 0;
+}
+
+/* Answers 413 and takes no more of @message's body than is on the way. */
+static void
+body_refuse(SoupServerMessage *message,
+            BodyLimit         *limit,
+            guint              max_bytes)
+{
+    GSource      *current = g_main_current_source();
+    GMainContext *context;
+    Refused      *refused;
+    GIOStream    *stream;
+
+    body_limit_log(limit, max_bytes);
+
+    soup_message_body_set_accumulate(
+        soup_server_message_get_request_body(message), FALSE);
+    /* For whoever asks what became of the request. */
+    soup_server_message_set_status(message, 413, NULL);
+
+    stream = soup_server_message_steal_connection(message);
+    if (stream == NULL)
+        return;
+
+    refused              = g_new0(Refused, 1);
+    refused->stream      = stream;
+    refused->cancellable = g_cancellable_new();
+
+    /* The listener's context, which need not be the thread's default. */
+    context = current != NULL ? g_source_get_context(current) : NULL;
+    refused->deadline = g_timeout_source_new_seconds(BODY_LINGER_SECONDS);
+    g_source_set_callback(refused->deadline, refused_deadline_cb,
+                          refused, NULL);
+    g_source_attach(refused->deadline, context);
+
+    if (context != NULL)
+        g_main_context_push_thread_default(context);
+    g_output_stream_write_all_async(g_io_stream_get_output_stream(stream),
+                                    refusal_text, sizeof(refusal_text) - 1,
+                                    G_PRIORITY_DEFAULT, refused->cancellable,
+                                    refused_written_cb, refused);
+    if (context != NULL)
+        g_main_context_pop_thread_default(context);
+}
+
+/* The limit as it is now, or 0 if the listener is gone. */
+static guint
+body_limit_now(BodyLimit *limit)
+{
+    g_autoptr(GObject) module = g_weak_ref_get(&limit->module);
+    guint              max_bytes = 0;
+
+    if (module != NULL)
+        g_object_get(module, "max-body-bytes", &max_bytes, NULL);
+    return max_bytes;
+}
+
+static void
+body_got_headers_cb(SoupServerMessage *message, gpointer data)
+{
+    SoupMessageHeaders *headers;
+    guint               max_bytes = body_limit_now(data);
+
+    headers = soup_server_message_get_request_headers(message);
+    if (max_bytes != 0 &&
+        soup_message_headers_get_encoding(headers) ==
+            SOUP_ENCODING_CONTENT_LENGTH &&
+        soup_message_headers_get_content_length(headers) > (goffset)max_bytes)
+        body_refuse(message, data, max_bytes);
+}
+
+/* A body with no length given is counted as it comes. */
+static void
+body_got_chunk_cb(SoupServerMessage *message, GBytes *chunk, gpointer data)
+{
+    guint  max_bytes = body_limit_now(data);
+    gsize *seen = g_object_get_data(G_OBJECT(message), "pod-body-seen");
+
+    *seen += g_bytes_get_size(chunk);
+    if (max_bytes != 0 && *seen > max_bytes)
+        body_refuse(message, data, max_bytes);
+}
+
+static void
+body_request_started_cb(SoupServer        *server,
+                        SoupServerMessage *message,
+                        gpointer           data)
+{
+    (void)server;
+
+    g_object_set_data_full(G_OBJECT(message), "pod-body-seen",
+                           g_new0(gsize, 1), g_free);
+    g_signal_connect(message, "got-headers",
+                     G_CALLBACK(body_got_headers_cb), data);
+    g_signal_connect(message, "got-chunk",
+                     G_CALLBACK(body_got_chunk_cb), data);
+}
+
+GParamSpec *
+pod_http_param_spec_max_body_bytes(void)
+{
+    return g_param_spec_uint("max-body-bytes", "Maximum Body Bytes",
+                             "The largest request body the listener takes",
+                             POD_HTTP_BODY_MIN, POD_HTTP_BODY_MAX,
+                             POD_HTTP_BODY_DEFAULT,
+                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT |
+                             G_PARAM_STATIC_STRINGS);
+}
+
+void
+pod_http_server_limit_body(SoupServer  *server,
+                           GObject     *module,
+                           const gchar *module_name)
+{
+    BodyLimit *limit;
+
+    g_return_if_fail(SOUP_IS_SERVER(server));
+    g_return_if_fail(G_IS_OBJECT(module));
+    g_return_if_fail(module_name != NULL);
+
+    if (g_object_get_data(G_OBJECT(server), "pod-body-limit") != NULL)
+        return;
+
+    limit       = g_new0(BodyLimit, 1);
+    limit->name = g_strdup(module_name);
+    g_weak_ref_init(&limit->module, module);
+    g_object_set_data_full(G_OBJECT(server), "pod-body-limit", limit,
+                           body_limit_free);
+    g_signal_connect(server, "request-started",
+                     G_CALLBACK(body_request_started_cb), limit);
+}
+
+void
+pod_http_message_refuse_json(SoupServerMessage *message,
+                             const GError      *error,
+                             const gchar       *text)
+{
+    gboolean large;
+
+    g_return_if_fail(SOUP_IS_SERVER_MESSAGE(message));
+    g_return_if_fail(error != NULL);
+
+    large = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE);
+    if (large)
+        text = "Content Too Large";
+    else if (text == NULL)
+        text = "Invalid JSON";
+
+    soup_server_message_set_status(message, large ? 413 : 400, NULL);
+    soup_server_message_set_response(message, "text/plain", SOUP_MEMORY_COPY,
+                                     text, strlen(text));
+}
+
 gboolean
 pod_http_server_listen(SoupServer    *server,
                        const gchar   *bind_address,

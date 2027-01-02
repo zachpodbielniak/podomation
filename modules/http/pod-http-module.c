@@ -11,6 +11,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 
 #include "pod-http-private.h"
 
@@ -23,6 +24,7 @@ enum
     PROP_0,
     PROP_PORT,
     PROP_BIND_ADDRESS,
+    PROP_MAX_BODY_BYTES,
     PROP_AUTH_USER,
     PROP_AUTH_PASS,
     PROP_ENABLE_BODY_PARSING,
@@ -55,7 +57,8 @@ pod_http_module_get_config_example(PodModule *module)
         "  http:\n"
         "    enabled: true\n"
         "    default_port: 8080\n"
-        "    bind_address: \"0.0.0.0\"\n";
+        "    bind_address: \"0.0.0.0\"\n"
+        "    max_body_bytes: 2097152    # largest request body, 413 above it\n";
 }
 
 static const gchar *
@@ -68,6 +71,7 @@ pod_http_module_get_help(PodModule *module)
         "    enabled: true\n"
         "    default_port: 8080          # TCP port to listen on\n"
         "    bind_address: \"0.0.0.0\"     # Address to bind to\n"
+        "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "    auth_user: \"\"               # Basic auth username (optional)\n"
         "    auth_pass: \"\"               # Basic auth password (optional)\n"
         "    enable_body_parsing: true   # Auto-parse JSON request bodies\n"
@@ -192,6 +196,9 @@ pod_http_module_get_property(GObject    *object,
     case PROP_PORT:
         g_value_set_uint(value, self->port);
         break;
+    case PROP_MAX_BODY_BYTES:
+        g_value_set_uint(value, self->max_body_bytes);
+        break;
     case PROP_BIND_ADDRESS:
         g_value_set_string(value, self->bind_address);
         break;
@@ -222,6 +229,9 @@ pod_http_module_set_property(GObject      *object,
     {
     case PROP_PORT:
         self->port = g_value_get_uint(value);
+        break;
+    case PROP_MAX_BODY_BYTES:
+        self->max_body_bytes = g_value_get_uint(value);
         break;
     case PROP_BIND_ADDRESS:
         g_free(self->bind_address);
@@ -408,6 +418,9 @@ pod_http_module_class_init(PodHttpModuleClass *klass)
                              "Parse JSON request bodies",
                              FALSE,
                              G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+    http_properties[PROP_MAX_BODY_BYTES] =
+        pod_http_param_spec_max_body_bytes();
 
     g_object_class_install_properties(object_class, N_PROPERTIES,
                                       http_properties);

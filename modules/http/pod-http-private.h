@@ -18,6 +18,7 @@ struct _PodHttpModule
 
     guint        port;
     gchar       *bind_address;
+    guint        max_body_bytes;    /* largest request body taken */
     SoupServer  *server;
     gboolean     listening;
     gchar       *auth_user;

@@ -266,6 +266,60 @@ GBytes *pod_http_send_and_read_bounded_finish(SoupSession   *session,
                                               GAsyncResult  *result,
                                               GError       **error);
 
+/* The range of a listener's max_body_bytes, and what it is if nobody says. */
+#define POD_HTTP_BODY_MIN     (1024u)
+#define POD_HTTP_BODY_DEFAULT (2u * 1024u * 1024u)
+#define POD_HTTP_BODY_MAX     (64u * 1024u * 1024u)
+
+/**
+ * pod_http_param_spec_max_body_bytes: (skip)
+ *
+ * The `max-body-bytes` property, which every listener has alike.
+ *
+ * Returns: (transfer floating): a new #GParamSpec, with
+ *   %G_PARAM_CONSTRUCT
+ *
+ * Since: 1.11.0
+ */
+GParamSpec *pod_http_param_spec_max_body_bytes(void);
+
+/**
+ * pod_http_server_limit_body: (skip)
+ * @server: a listener's server
+ * @module: the listener, which has a `max-body-bytes` property
+ * @module_name: for what is logged
+ *
+ * libsoup reads the whole body of a request into memory before a handler
+ * sees it, and has no limit of its own. With this, a request whose
+ * Content-Length is over @module's limit is answered 413 as soon as its
+ * headers are in, and one without a length as soon as what has arrived is
+ * over it. The connection is taken from libsoup then: the answer is written,
+ * what is still on the way is read and thrown away for a short while so that
+ * the client gets to see it, and the connection is closed.
+ *
+ * It applies to every path and method of @server. The property is read for
+ * each request. Calling this again for the same @server does nothing.
+ *
+ * Since: 1.11.0
+ */
+void pod_http_server_limit_body(SoupServer  *server,
+                                GObject     *module,
+                                const gchar *module_name);
+
+/**
+ * pod_http_message_refuse_json: (skip)
+ * @message: a request whose body pod_json_parse() would not have
+ * @error: why
+ * @text: (nullable): what to answer with a 400; "Invalid JSON" if %NULL
+ *
+ * Answers 413 for %G_IO_ERROR_MESSAGE_TOO_LARGE and 400 otherwise.
+ *
+ * Since: 1.11.0
+ */
+void pod_http_message_refuse_json(SoupServerMessage *message,
+                                  const GError      *error,
+                                  const gchar       *text);
+
 /**
  * pod_http_server_listen:
  * @server: the server

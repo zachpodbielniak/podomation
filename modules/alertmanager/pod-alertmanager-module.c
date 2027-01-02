@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-alertmanager-private.h"
@@ -21,6 +22,7 @@ enum
     PROP_WEBHOOK_PATH,
     PROP_LISTEN_PORT,
     PROP_BIND_ADDRESS,
+    PROP_MAX_BODY_BYTES,
     PROP_AUTH_USER,
     PROP_AUTH_PASS,
     N_PROPS
@@ -64,6 +66,7 @@ pod_alertmanager_module_get_config_example(PodModule *module)
         "    webhook_path: \"/alertmanager\"  # Webhook endpoint path\n"
         "    listen_port: 9879             # Port for webhook listener\n"
         "    bind_address: \"0.0.0.0\"\n"
+        "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "    auth_user: \"\"                 # Optional basic auth (incoming)\n"
         "    auth_pass: \"\"\n";
 }
@@ -80,6 +83,7 @@ pod_alertmanager_module_get_help(PodModule *module)
         "    webhook_path: \"/alertmanager\"     # URL path for webhook endpoint\n"
         "    listen_port: 9879                 # Port for HTTP listener\n"
         "    bind_address: \"0.0.0.0\"           # Interface to bind\n"
+        "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "    auth_user: \"\"                     # Optional HTTP basic auth\n"
         "    auth_pass: \"\"\n"
         "\n"
@@ -231,6 +235,9 @@ pod_alertmanager_module_get_property(GObject    *object,
     case PROP_LISTEN_PORT:
         g_value_set_uint(value, self->listen_port);
         break;
+    case PROP_MAX_BODY_BYTES:
+        g_value_set_uint(value, self->max_body_bytes);
+        break;
     case PROP_BIND_ADDRESS:
         g_value_set_string(value, self->bind_address);
         break;
@@ -266,6 +273,9 @@ pod_alertmanager_module_set_property(GObject      *object,
         break;
     case PROP_LISTEN_PORT:
         self->listen_port = g_value_get_uint(value);
+        break;
+    case PROP_MAX_BODY_BYTES:
+        self->max_body_bytes = g_value_get_uint(value);
         break;
     case PROP_BIND_ADDRESS:
         g_free(self->bind_address);
@@ -375,6 +385,9 @@ pod_alertmanager_module_class_init(PodAlertmanagerModuleClass *klass)
                             "HTTP Basic Auth password for incoming webhooks",
                             NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_MAX_BODY_BYTES] =
+        pod_http_param_spec_max_body_bytes();
 
     g_object_class_install_properties(obj_class, N_PROPS, props);
 }

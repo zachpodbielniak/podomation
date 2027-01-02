@@ -20,6 +20,7 @@ struct _PodAlertmanagerModule
     gchar       *webhook_path;   /* "/alertmanager" */
     guint        listen_port;    /* 9879 */
     gchar       *bind_address;   /* "0.0.0.0" */
+    guint        max_body_bytes;    /* largest request body taken */
     gchar       *auth_user;      /* optional basic auth for incoming webhooks */
     gchar       *auth_pass;
 

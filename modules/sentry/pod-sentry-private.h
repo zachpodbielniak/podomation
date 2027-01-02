@@ -23,6 +23,7 @@ struct _PodSentryModule
     gchar       *webhook_path;      /* "/sentry" */
     guint        listen_port;       /* 9882 */
     gchar       *bind_address;      /* "0.0.0.0" */
+    guint        max_body_bytes;    /* largest request body taken */
 
     SoupServer  *server;            /* Embedded HTTP server for webhooks */
     SoupSession *session;           /* HTTP client for API calls */

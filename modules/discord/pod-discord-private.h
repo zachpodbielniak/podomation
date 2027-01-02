@@ -29,6 +29,7 @@ struct _PodDiscordModule
     gchar       *webhook_path;    /* URL path, e.g. "/discord" */
     guint        listen_port;     /* Port for webhook HTTP listener */
     gchar       *bind_address;    /* Interface to bind */
+    guint        max_body_bytes;    /* largest request body taken */
 
     /* Runtime state */
     SoupServer  *server;          /* Embedded HTTP server for webhooks */

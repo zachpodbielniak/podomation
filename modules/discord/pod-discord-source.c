@@ -518,7 +518,8 @@ pod_discord_webhook_handler(SoupServer        *server,
     gsize               body_len;
     const gchar        *sig_header;
     const gchar        *ts_header;
-    JsonParser         *parser;
+    g_autoptr(JsonNode) node = NULL;
+    g_autoptr(GError)   parse_error = NULL;
     JsonObject         *root;
     gint64              itype;
     gint64              component_type;
@@ -588,20 +589,19 @@ pod_discord_webhook_handler(SoupServer        *server,
     }
 
     /* Parse JSON */
-    parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, body_str, (gssize)body_len, NULL))
+    node = pod_json_parse(body_str, body_len, self->max_body_bytes,
+                          &parse_error);
+    if (node == NULL)
     {
-        g_warning("discord: failed to parse interaction JSON body");
-        soup_server_message_set_status(msg, 400, NULL);
-        soup_server_message_set_response(msg, "text/plain",
-                                         SOUP_MEMORY_STATIC,
-                                         "Invalid JSON", 12);
-        g_object_unref(parser);
+        g_warning("discord: failed to parse interaction JSON body: %s",
+                  parse_error->message);
+        pod_http_message_refuse_json(msg, parse_error, NULL);
         g_bytes_unref(body_bytes);
         return;
     }
 
-    root = json_node_get_object(json_parser_get_root(parser));
+    root = JSON_NODE_HOLDS_OBJECT(node)
+        ? json_node_get_object(node) : NULL;
     if (root == NULL)
     {
         g_warning("discord: interaction JSON root is not an object");
@@ -609,7 +609,6 @@ pod_discord_webhook_handler(SoupServer        *server,
         soup_server_message_set_response(msg, "text/plain",
                                          SOUP_MEMORY_STATIC,
                                          "Invalid JSON root", 17);
-        g_object_unref(parser);
         g_bytes_unref(body_bytes);
         return;
     }
@@ -623,7 +622,6 @@ pod_discord_webhook_handler(SoupServer        *server,
         soup_server_message_set_response(msg, "application/json",
                                          SOUP_MEMORY_STATIC,
                                          "{\"type\":1}", 9);
-        g_object_unref(parser);
         g_bytes_unref(body_bytes);
         return;
     }
@@ -696,7 +694,6 @@ pod_discord_webhook_handler(SoupServer        *server,
                                      SOUP_MEMORY_STATIC,
                                      "{\"type\":5}", 9);
 
-    g_object_unref(parser);
     g_bytes_unref(body_bytes);
 }
 
@@ -749,6 +746,9 @@ pod_discord_module_start(PodEventSource  *source,
 
     soup_server_add_handler(self->server, self->webhook_path,
                             pod_discord_webhook_handler, self, NULL);
+
+    /* Before anything is listened for: see max_body_bytes. */
+    pod_http_server_limit_body(self->server, G_OBJECT(self), "discord");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
     ok = pod_http_server_listen(self->server, self->bind_address,

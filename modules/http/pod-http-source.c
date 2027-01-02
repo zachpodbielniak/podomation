@@ -73,7 +73,7 @@ validate_basic_auth(const gchar *auth_header,
 
 static GVariant *
 build_request_data(SoupServerMessage *msg, const gchar *path,
-                   gboolean enable_body_parsing)
+                   gboolean enable_body_parsing, gsize max_bytes)
 {
     GVariantBuilder        builder;
     SoupMessageHeaders    *req_headers;
@@ -167,18 +167,20 @@ build_request_data(SoupServerMessage *msg, const gchar *path,
         ct = soup_message_headers_get_content_type(req_headers, NULL);
         if (ct != NULL && g_str_has_prefix(ct, "application/json"))
         {
-            JsonParser *jp = json_parser_new();
-            if (json_parser_load_from_data(jp, body_str, (gssize)body_len, NULL))
+            g_autoptr(JsonNode) root = NULL;
+            g_autoptr(GError)   error = NULL;
+
+            /* A body that is refused only has no json_body. */
+            root = pod_json_parse(body_str, body_len, max_bytes, &error);
+            if (root != NULL)
             {
-                JsonNode *root = json_parser_get_root(jp);
-                if (root != NULL)
-                {
-                    GVariant *jv = json_gvariant_deserialize(root, NULL, NULL);
-                    if (jv != NULL)
-                        g_variant_builder_add(&builder, "{sv}", "json_body", jv);
-                }
+                GVariant *jv = json_gvariant_deserialize(root, NULL, NULL);
+
+                if (jv != NULL)
+                    g_variant_builder_add(&builder, "{sv}", "json_body", jv);
             }
-            g_object_unref(jp);
+            else
+                g_debug("http: no json_body: %s", error->message);
         }
     }
 
@@ -229,7 +231,8 @@ pod_http_module_request_handler(SoupServer        *server,
         g_free(lower);
     }
     event_data = g_variant_ref_sink(
-        build_request_data(msg, path, self->enable_body_parsing));
+        build_request_data(msg, path, self->enable_body_parsing,
+                           self->max_body_bytes));
 
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
 
@@ -268,6 +271,9 @@ pod_http_module_start(PodEventSource  *source,
 
     soup_server_add_handler(self->server, "/",
                             pod_http_module_request_handler, self, NULL);
+
+    /* Before anything is listened for: see max_body_bytes. */
+    pod_http_server_limit_body(self->server, G_OBJECT(self), "http");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
     ok = pod_http_server_listen(self->server, self->bind_address, self->port,

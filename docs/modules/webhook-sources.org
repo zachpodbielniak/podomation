@@ -1,0 +1,61 @@
+#+title: Webhook listeners: what is taken of a request
+#+description: Body limit and JSON checks of alertmanager, discord, forgejo, gitea, github, gitlab, slack, sentry and http
+
+* Body limit (=max_body_bytes=, since 1.11.0)
+
+Each of the nine listeners takes a request body of at most =max_body_bytes=.
+
+| setting | default | least | most |
+|-
+| =max_body_bytes= | 2097152 (2 MiB) | 1024 | 67108864 (64 MiB) |
+
+#+begin_src yaml
+modules:
+  github:
+    listen_port: 9876
+    max_body_bytes: 8388608
+#+end_src
+
+#+begin_example
+github->config(max_body_bytes: 8388608);
+#+end_example
+
+A value outside the range is ignored with a warning and the one before it stays.
+
+** What happens to a larger request
+
+- With a =Content-Length= over the limit it is answered =413 Content Too Large= when its headers are in, before any of the body. =Expect: 100-continue= gets the 413 instead of the 100.
+- A chunked body is answered 413 as soon as what has arrived is over the limit.
+- No event is emitted. Neither the signature nor the password is looked at: nothing is done with the request.
+- What the client is still sending is read and thrown away, for at most five seconds or 64 MiB, so that it gets to read the answer. Then the connection is closed.
+- The refusal is logged as a warning, at most once a minute for each listener, with the limit and the number of refusals not logged since the last one. Nothing of the request is logged.
+
+The limit holds for every path and method of the listener.
+
+* GitHub
+
+GitHub sends payloads of up to 25 MB. One larger than =max_body_bytes= is *not delivered to any rule*: GitHub sees the 413 and lists the delivery as failed, and does not send it again by itself. Pushes with very many commits or files are the usual large ones. To take them, raise the limit:
+
+#+begin_src yaml
+modules:
+  github:
+    max_body_bytes: 26214400
+#+end_src
+
+A large body is parsed on the engine's main loop, which does nothing else meanwhile: two megabytes of ordinary JSON can take several hundred milliseconds. Raise the limit no further than is needed.
+
+* The JSON
+
+The signature or token is checked first, on the bytes as received. Then the body goes through =pod_json_parse()= (see [[file:../engine-features.org::#json-from-outside][engine features]]):
+
+| body | answer | event |
+|-
+| names chosen to collide, or thousands repeated | 400 | none |
+| not JSON, empty, or with a NUL | 400 | none |
+| JSON whose root is not an object | 400 | none |
+
+=http= is different: it hands on any body. With =enable_body_parsing=, a body that is refused only has no =json_body=; =body= and the event are as before.
+
+* GitLab: =raw_body=
+
+Events that have no fields of their own carry =raw_body=. Since 1.11.0 it is the text as GitLab sent it. Before, it was the parsed tree written out again. A rule that matches on =raw_body= now sees the sender's spacing and escapes (=\/=, =\u0041=) where it used to see a compact form with them resolved. The order of the members is the same as before.

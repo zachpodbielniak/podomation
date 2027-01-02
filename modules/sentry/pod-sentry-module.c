@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-sentry-private.h"
@@ -24,6 +25,7 @@ enum
     PROP_WEBHOOK_PATH,
     PROP_LISTEN_PORT,
     PROP_BIND_ADDRESS,
+    PROP_MAX_BODY_BYTES,
     N_PROPS
 };
 
@@ -67,7 +69,8 @@ pod_sentry_module_get_config_example(PodModule *module)
         "    webhook_secret: \"\"         # HMAC-SHA256 secret\n"
         "    webhook_path: \"/sentry\"    # Webhook endpoint path\n"
         "    listen_port: 9882           # Port for webhook listener\n"
-        "    bind_address: \"0.0.0.0\"\n";
+        "    bind_address: \"0.0.0.0\"\n"
+        "    max_body_bytes: 2097152    # largest request body, 413 above it\n";
 }
 
 static const gchar *
@@ -85,6 +88,7 @@ pod_sentry_module_get_help(PodModule *module)
         "    webhook_path: \"/sentry\"         # URL path for webhook endpoint\n"
         "    listen_port: 9882               # Port for HTTP listener (0 = disabled)\n"
         "    bind_address: \"0.0.0.0\"         # Interface to bind\n"
+        "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "\n"
         "  DSL:\n"
         "    sentry->config(auth_token: \"sntrys_xxx\", organization: \"my-org\", listen_port: 9882);\n"
@@ -237,6 +241,9 @@ pod_sentry_module_get_property(GObject    *object,
     case PROP_LISTEN_PORT:
         g_value_set_uint(value, self->listen_port);
         break;
+    case PROP_MAX_BODY_BYTES:
+        g_value_set_uint(value, self->max_body_bytes);
+        break;
     case PROP_BIND_ADDRESS:
         g_value_set_string(value, self->bind_address);
         break;
@@ -278,6 +285,9 @@ pod_sentry_module_set_property(GObject      *object,
         break;
     case PROP_LISTEN_PORT:
         self->listen_port = g_value_get_uint(value);
+        break;
+    case PROP_MAX_BODY_BYTES:
+        self->max_body_bytes = g_value_get_uint(value);
         break;
     case PROP_BIND_ADDRESS:
         g_free(self->bind_address);
@@ -386,6 +396,9 @@ pod_sentry_module_class_init(PodSentryModuleClass *klass)
                             "Interface to bind the webhook listener to",
                             "0.0.0.0",
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_MAX_BODY_BYTES] =
+        pod_http_param_spec_max_body_bytes();
 
     g_object_class_install_properties(obj_class, N_PROPS, props);
 }

@@ -574,7 +574,8 @@ pod_forgejo_webhook_handler(SoupServer        *server,
     gsize               body_len;
     const gchar        *sig_header;
     const gchar        *event_header;
-    JsonParser         *parser;
+    g_autoptr(JsonNode) node = NULL;
+    g_autoptr(GError)   parse_error = NULL;
     JsonObject         *root;
     GVariant           *event_data;
     gchar              *event_name;
@@ -686,20 +687,19 @@ pod_forgejo_webhook_handler(SoupServer        *server,
     }
 
     /* Parse JSON */
-    parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, body_str, (gssize)body_len, NULL))
+    node = pod_json_parse(body_str, body_len, self->max_body_bytes,
+                          &parse_error);
+    if (node == NULL)
     {
-        g_warning("forgejo: failed to parse webhook JSON body");
-        soup_server_message_set_status(msg, 400, NULL);
-        soup_server_message_set_response(msg, "text/plain",
-                                         SOUP_MEMORY_STATIC,
-                                         "Invalid JSON", 12);
-        g_object_unref(parser);
+        g_warning("forgejo: failed to parse webhook JSON body: %s",
+                  parse_error->message);
+        pod_http_message_refuse_json(msg, parse_error, NULL);
         g_bytes_unref(body_bytes);
         return;
     }
 
-    root = json_node_get_object(json_parser_get_root(parser));
+    root = JSON_NODE_HOLDS_OBJECT(node)
+        ? json_node_get_object(node) : NULL;
     if (root == NULL)
     {
         g_warning("forgejo: webhook JSON root is not an object");
@@ -707,7 +707,6 @@ pod_forgejo_webhook_handler(SoupServer        *server,
         soup_server_message_set_response(msg, "text/plain",
                                          SOUP_MEMORY_STATIC,
                                          "Invalid JSON root", 17);
-        g_object_unref(parser);
         g_bytes_unref(body_bytes);
         return;
     }
@@ -753,7 +752,6 @@ pod_forgejo_webhook_handler(SoupServer        *server,
                                      SOUP_MEMORY_STATIC, "OK", 2);
 
     g_variant_unref(event_data);
-    g_object_unref(parser);
     g_bytes_unref(body_bytes);
 }
 
@@ -787,6 +785,9 @@ pod_forgejo_module_start(PodEventSource  *source,
 
     soup_server_add_handler(self->server, self->webhook_path,
                             pod_forgejo_webhook_handler, self, NULL);
+
+    /* Before anything is listened for: see max_body_bytes. */
+    pod_http_server_limit_body(self->server, G_OBJECT(self), "forgejo");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
     ok = pod_http_server_listen(self->server, self->bind_address,

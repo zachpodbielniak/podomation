@@ -24,6 +24,7 @@ struct _PodGitlabModule
     guint        listen_port;       /* Port for webhook listener */
     gboolean     port_not_chosen;   /* it is the configuration's default */
     gchar       *bind_address;      /* Interface to bind */
+    guint        max_body_bytes;    /* largest request body taken */
 
     /* Runtime state */
     SoupServer  *server;

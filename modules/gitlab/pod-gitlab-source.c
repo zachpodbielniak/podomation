@@ -533,29 +533,18 @@ build_pipeline_data(JsonObject *root)
 /* --- Build generic event data for unmapped event types --- */
 
 static GVariant *
-build_generic_data(JsonObject *root, const gchar *event_type)
+build_generic_data(const gchar *body_text, const gchar *event_type)
 {
     GVariantBuilder  builder;
-    JsonGenerator   *gen;
-    JsonNode        *node;
-    gchar           *raw;
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
     g_variant_builder_add(&builder, "{sv}", "event_type",
                           pod_variant_new_string_lossy(event_type));
 
-    /* Include full JSON body as a string */
-    node = json_node_new(JSON_NODE_OBJECT);
-    json_node_set_object(node, root);
-    gen = json_generator_new();
-    json_generator_set_root(gen, node);
-    raw = json_generator_to_data(gen, NULL);
+    /* The text as it was received, which pod_json_parse() took. */
     g_variant_builder_add(&builder, "{sv}", "raw_body",
-                          pod_variant_new_string_lossy(raw));
-    g_free(raw);
-    g_object_unref(gen);
-    json_node_unref(node);
+                          pod_variant_new_string_lossy(body_text));
 
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -578,7 +567,8 @@ pod_gitlab_module_webhook_handler(SoupServer        *server,
     GBytes             *body_bytes;
     const gchar        *body_text;
     gsize               body_len;
-    JsonParser         *parser;
+    g_autoptr(JsonNode) node = NULL;
+    g_autoptr(GError)   parse_error = NULL;
     JsonObject         *root;
     GVariant           *event_data;
 
@@ -640,23 +630,22 @@ pod_gitlab_module_webhook_handler(SoupServer        *server,
     }
 
     /* Parse JSON */
-    parser = json_parser_new();
-    if (!json_parser_load_from_data(parser, body_text, (gssize)body_len, NULL))
+    node = pod_json_parse(body_text, body_len, self->max_body_bytes,
+                          &parse_error);
+    if (node == NULL)
     {
-        g_warning("gitlab: failed to parse webhook JSON body");
-        g_object_unref(parser);
+        g_warning("gitlab: failed to parse webhook JSON body: %s",
+                  parse_error->message);
         g_bytes_unref(body_bytes);
-        soup_server_message_set_status(msg, 400, NULL);
-        soup_server_message_set_response(msg, "text/plain",
-                                          SOUP_MEMORY_STATIC,
-                                          "Malformed JSON", 14);
+        pod_http_message_refuse_json(msg, parse_error,
+                                     "Malformed JSON");
         return;
     }
 
-    root = json_node_get_object(json_parser_get_root(parser));
+    root = JSON_NODE_HOLDS_OBJECT(node)
+        ? json_node_get_object(node) : NULL;
     if (root == NULL)
     {
-        g_object_unref(parser);
         g_bytes_unref(body_bytes);
         soup_server_message_set_status(msg, 400, NULL);
         return;
@@ -679,7 +668,7 @@ pod_gitlab_module_webhook_handler(SoupServer        *server,
     else if (g_strcmp0(event_name, "on_pipeline") == 0)
         event_data = build_pipeline_data(root);
     else
-        event_data = build_generic_data(root,
+        event_data = build_generic_data(body_text,
             event_header != NULL ? event_header : "unknown");
 
     /* Emit the specific event */
@@ -690,7 +679,6 @@ pod_gitlab_module_webhook_handler(SoupServer        *server,
     g_signal_emit_by_name(self, "event-fired", "on_webhook", event_data);
 
     g_variant_unref(event_data);
-    g_object_unref(parser);
     g_bytes_unref(body_bytes);
 
     /* Respond 200 OK */
@@ -730,6 +718,9 @@ pod_gitlab_module_start(PodEventSource  *source,
 
     soup_server_add_handler(self->server, "/",
                             pod_gitlab_module_webhook_handler, self, NULL);
+
+    /* Before anything is listened for: see max_body_bytes. */
+    pod_http_server_limit_body(self->server, G_OBJECT(self), "gitlab");
 
     /* bind_address and the engine's context: see pod_http_server_listen() */
     ok = pod_http_server_listen(self->server, self->bind_address,

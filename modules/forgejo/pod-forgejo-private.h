@@ -22,6 +22,7 @@ struct _PodForgejoModule
     gchar       *webhook_path;      /* "/forgejo" default */
     guint        listen_port;       /* 9880 default */
     gchar       *bind_address;      /* "0.0.0.0" default */
+    guint        max_body_bytes;    /* largest request body taken */
 
     SoupServer  *server;            /* embedded HTTP server for webhooks */
     SoupSession *session;           /* HTTP client for outbound API calls */

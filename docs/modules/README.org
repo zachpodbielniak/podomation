@@ -14,6 +14,8 @@ libpodomation, is always available with or without a module path, and cannot be
 declared as a pod. It exposes the engine's own view of the event being
 dispatched, plus two scoped key/value stores.
 
+What the webhook listeners take of a request, and how large it may be, is in [[file:webhook-sources.org][webhook listeners]].
+
 --------------
 
 ** Event Sources

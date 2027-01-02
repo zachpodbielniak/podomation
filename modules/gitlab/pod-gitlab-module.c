@@ -8,6 +8,7 @@
  */
 
 #include <podomation.h>
+#include <core/pod-http.h>
 #include <string.h>
 
 #include "pod-gitlab-private.h"
@@ -26,6 +27,7 @@ enum
     PROP_WEBHOOK_PATH,
     PROP_LISTEN_PORT,
     PROP_BIND_ADDRESS,
+    PROP_MAX_BODY_BYTES,
     N_PROPS
 };
 
@@ -68,7 +70,8 @@ pod_gitlab_module_get_config_example(PodModule *module)
         "    access_token: \"\"             # Personal or project access token\n"
         "    webhook_path: \"/gitlab\"\n"
         "    listen_port: 9877\n"
-        "    bind_address: \"0.0.0.0\"\n";
+        "    bind_address: \"0.0.0.0\"\n"
+        "    max_body_bytes: 2097152    # largest request body, 413 above it\n";
 }
 
 static const gchar *
@@ -85,6 +88,7 @@ pod_gitlab_module_get_help(PodModule *module)
         "    webhook_path: \"/gitlab\"           # Webhook endpoint path\n"
         "    listen_port: 9877                 # Port for webhook HTTP listener\n"
         "    bind_address: \"0.0.0.0\"           # Interface to bind\n"
+        "    max_body_bytes: 2097152    # largest request body, 413 above it\n"
         "\n"
         "  DSL:\n"
         "    gitlab->config(access_token: \"glpat-...\", webhook_secret: \"mysecret\",\n"
@@ -289,6 +293,9 @@ pod_gitlab_module_get_property(GObject    *object,
     case PROP_LISTEN_PORT:
         g_value_set_uint(value, self->listen_port);
         break;
+    case PROP_MAX_BODY_BYTES:
+        g_value_set_uint(value, self->max_body_bytes);
+        break;
     case PROP_BIND_ADDRESS:
         g_value_set_string(value, self->bind_address);
         break;
@@ -327,6 +334,9 @@ pod_gitlab_module_set_property(GObject      *object,
     case PROP_LISTEN_PORT:
         self->listen_port = g_value_get_uint(value);
         self->port_not_chosen = FALSE;
+        break;
+    case PROP_MAX_BODY_BYTES:
+        self->max_body_bytes = g_value_get_uint(value);
         break;
     case PROP_BIND_ADDRESS:
         g_free(self->bind_address);
@@ -426,6 +436,9 @@ pod_gitlab_module_class_init(PodGitlabModuleClass *klass)
                             "Interface to bind the webhook listener",
                             "0.0.0.0",
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
+
+    props[PROP_MAX_BODY_BYTES] =
+        pod_http_param_spec_max_body_bytes();
 
     g_object_class_install_properties(obj_class, N_PROPS, props);
 }
