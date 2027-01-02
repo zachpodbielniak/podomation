@@ -77,7 +77,7 @@ include rules.mk
 TEST_MOCK_SRCS = $(wildcard $(TESTDIR)/mock-*.c)
 TEST_MOCK_OBJS = $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%.o,$(TEST_MOCK_SRCS))
 
-$(OUTDIR)/tests/%.o: $(TESTDIR)/%.c | $(OUTDIR)/tests
+$(OUTDIR)/tests/%.o: $(TESTDIR)/%.c $(OUTDIR)/pod-version.h | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) -I$(SRCDIR) -I$(TESTDIR) -c $< -o $@
 
 $(OUTDIR)/tests/test-integration: $(TESTDIR)/test-integration.c $(TEST_MOCK_OBJS) $(LIB_STATIC) | $(OUTDIR)/tests
