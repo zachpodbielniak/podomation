@@ -1,0 +1,49 @@
+* json --- JSON Parsing
+:PROPERTIES:
+:CUSTOM_ID: json--json-parsing
+:END:
+*Role:* Event Handler
+*DSL name:* =json=
+
+Parses JSON text into results that =->property= and =foreach= can read.
+
+--------------
+
+** Handler Actions
+:PROPERTIES:
+:CUSTOM_ID: handler-actions
+:END:
+| Handler     | Parameters       | Result                                                        |
+|-------------+------------------+---------------------------------------------------------------|
+| =parse=     | text             | an object's names as properties; an array as =count=, =items= |
+| =extract=   | text, path       | =value=, found by a path such as =data.items.0.name=          |
+| =stringify= | text             | =value=, the text as it is                                    |
+| =keys=      | text             | =value=, the top-level names with commas between them         |
+| =length=    | text             | =value=, how many elements or names                           |
+
+All numbers and booleans are strings, and =null= is an empty one.
+
+--------------
+
+** Long texts
+:PROPERTIES:
+:CUSTOM_ID: long-texts
+:END:
+A text of more than 64 KiB is checked, parsed and made into its result on a thread of its own while the rule waits aside, as a =network= request does (see [[file:../engine-features.org::#pending-answers][Pending answers]]). Where the rule cannot wait aside, and for a shorter text, it is done in place.
+
+A text of more than 16 MiB (=POD_OUTPUT_MAX=) is not taken: the handler fails, the result holds =error=, and the rule is undecided (=pod_dispatch_undecided()=), which does not count against the pod. So is an object in which thousands of names repeat or were chosen to collide.
+
+The engine still does work of its own with a large result on its thread: ={self}= holds every earlier result as text and is rebuilt at each step.
+
+--------------
+
+** Example
+:PROPERTIES:
+:CUSTOM_ID: example
+:END:
+#+begin_example
+poll = timer_event->new(60000);
+poll->on_tick => network->http_get("http://localhost:8080/items")
+    | json->parse("{pipe->message_body}")
+    | log->write_info("{pipe->count} items");
+#+end_example

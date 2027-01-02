@@ -657,17 +657,13 @@ handle_length(GVariant  *params,
 /* Event handler dispatch                                             */
 /* ================================================================== */
 
+/* Has the handler named @event_name done what it does, on this thread. */
 static gboolean
-pod_json_module_handle_event(PodEventHandler  *handler,
-                              const gchar      *event_name,
-                              GVariant         *event_data,
-                              GVariant         *params,
-                              GVariant        **result)
+json_handle(const gchar  *event_name,
+            GVariant     *event_data,
+            GVariant     *params,
+            GVariant    **result)
 {
-    (void)handler;
-
-    g_return_val_if_fail(event_name != NULL, FALSE);
-
     if (g_strcmp0(event_name, "parse") == 0)
         return handle_parse(params, event_data, result);
 
@@ -687,6 +683,165 @@ pod_json_module_handle_event(PodEventHandler  *handler,
     if (result != NULL)
         *result = NULL;
     return FALSE;
+}
+
+/*
+ * A text longer than this is worked on by another thread, while the pipe is
+ * parked: 2 MiB take most of a second to check and parse, and the engine's
+ * thread has everything else to do.
+ */
+#define JSON_IN_PLACE_MAX ((gsize)64 * 1024)
+
+/* What a worker has of one call. It may outlive the pipe. */
+typedef struct
+{
+    gchar    *event_name;
+    GVariant *event_data;   /* (nullable), for pod_dispatch_undecided() */
+    GVariant *params;       /* a copy of the text, and of the path */
+} JsonJob;
+
+static void
+json_job_free(gpointer data)
+{
+    JsonJob *job = data;
+
+    g_free(job->event_name);
+    if (job->event_data != NULL)
+        g_variant_unref(job->event_data);
+    g_variant_unref(job->params);
+    g_free(job);
+}
+
+/* Returns (bmv): what the handler returned, and its result. */
+static GVariant *
+json_job_work(gpointer       data,
+              GCancellable  *cancellable,
+              GError       **error)
+{
+    JsonJob  *job    = data;
+    GVariant *result = NULL;
+    GVariant *answer;
+    gboolean  ok;
+
+    (void)cancellable;
+    (void)error;
+
+    ok = json_handle(job->event_name, job->event_data, job->params, &result);
+    answer = g_variant_new("(bmv)", ok, result);
+    /* Serialised here, so that the engine's thread only takes it. */
+    (void)g_variant_get_data(answer);
+    return answer;
+}
+
+/* The text among @params, without a copy, and how long it is. */
+static gsize
+json_text_length(GVariant *params)
+{
+    g_autoptr(GVariant) first = NULL;
+    gsize               length = 0;
+
+    if (params == NULL)
+        return 0;
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE_STRING))
+    {
+        g_variant_get_string(params, &length);
+        return length;
+    }
+    if (g_variant_is_of_type(params, G_VARIANT_TYPE_TUPLE) &&
+        g_variant_n_children(params) > 0)
+    {
+        first = g_variant_get_child_value(params, 0);
+        if (g_variant_is_of_type(first, G_VARIANT_TYPE_STRING))
+            g_variant_get_string(first, &length);
+    }
+    return length;
+}
+
+/* A job for @params, whose text has been found to be long. */
+static JsonJob *
+json_job_new(const gchar *event_name,
+             GVariant    *event_data,
+             GVariant    *params)
+{
+    g_autofree gchar *text = get_first_string_param(params);
+    g_autofree gchar *path = get_string_param_at(params, 1);
+    JsonJob          *job  = g_new0(JsonJob, 1);
+    GVariant         *copy;
+
+    copy = path != NULL ? g_variant_new("(ss)", text, path)
+                        : g_variant_new("(s)", text);
+
+    job->event_name = g_strdup(event_name);
+    job->event_data = event_data != NULL ? g_variant_ref(event_data) : NULL;
+    job->params     = g_variant_ref_sink(copy);
+    return job;
+}
+
+static gboolean
+pod_json_module_handle_event(PodEventHandler  *handler,
+                              const gchar      *event_name,
+                              GVariant         *event_data,
+                              GVariant         *params,
+                              GVariant        **result)
+{
+    g_autoptr(GVariant) answer = NULL;
+    g_autoptr(GVariant) maybe  = NULL;
+    g_autoptr(GVariant)  boxed = NULL;
+    g_autoptr(GError)   error  = NULL;
+    gsize               length;
+    gboolean            ok     = FALSE;
+
+    (void)handler;
+
+    g_return_val_if_fail(event_name != NULL, FALSE);
+
+    length = json_text_length(params);
+    if (length <= JSON_IN_PLACE_MAX ||
+        !g_strv_contains(supported_handlers, event_name))
+        return json_handle(event_name, event_data, params, result);
+
+    if (result != NULL)
+        *result = NULL;
+
+    /* Too much to be worked on at all, and so undecided. */
+    if (length > POD_OUTPUT_MAX)
+    {
+        g_autofree gchar *why = NULL;
+
+        why = g_strdup_printf("the text is larger than the %d bytes that are "
+                              "taken", POD_OUTPUT_MAX);
+        g_warning("json: %s is undecided: %s", event_name, why);
+        pod_dispatch_undecided(event_data);
+        if (result != NULL)
+        {
+            GVariantBuilder rb;
+
+            g_variant_builder_init(&rb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&rb, "{sv}", "error",
+                                  g_variant_new_string(why));
+            *result = g_variant_builder_end(&rb);
+        }
+        return FALSE;
+    }
+
+    /* Where the pipe cannot park, this is done in place. */
+    if (!pod_pending_run(0, json_job_work,
+                         json_job_new(event_name, event_data, params),
+                         json_job_free, &answer, &error))
+    {
+        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            g_debug("json: %s given up", event_name);
+        else
+            g_warning("json: %s failed: %s", event_name, error->message);
+        return FALSE;
+    }
+
+    g_variant_get_child(answer, 0, "b", &ok);
+    maybe = g_variant_get_child_value(answer, 1);
+    boxed = g_variant_get_maybe(maybe);
+    if (boxed != NULL && result != NULL)
+        *result = g_variant_get_variant(boxed);
+    return ok;
 }
 
 static const gchar *const *
@@ -832,6 +987,8 @@ pod_json_module_get_help(PodModule *module)
         "\"data.users.0.email\");\n"
         "\n"
         "NOTES\n"
+        "  - A text longer than 64 KiB is worked on while the pipe waits\n"
+        "    aside; one longer than 16 MiB is not taken, and is undecided.\n"
         "  - All JSON scalars (numbers, booleans) are stored as strings\n"
         "    for DSL string-comparison compatibility.\n"
         "  - Nested objects become nested a{sv} dicts (->property works).\n"

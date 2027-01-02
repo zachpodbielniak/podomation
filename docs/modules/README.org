@@ -48,6 +48,7 @@ What the stream sources do with a text they will not take is in [[file:stream-so
 |------------------------------------------------+----------------+-------------------------------------------------------------------------------|
 | [[file:email.org][Email]]               | =email=        | =send=                                                                        |
 | [[file:log.org][Log]]                   | =log=          | =write_info=, =write_warning=, =write_error=, =write_debug=                   |
+| [[file:json.org][JSON]]                 | =json=         | =parse=, =extract=, =stringify=, =keys=, =length=                              |
 | [[file:network.org][Network]]           | =network=      | =http_get=, =http_post=                                                       |
 | [[file:print.org][Print]]               | =print=        | =string_line=, =string=                                                       |
 | [[file:system.org][System]]             | =system=       | =hostname=, =uptime=, =execute=                                               |
