@@ -237,6 +237,10 @@ test_parse_empty_and_nul(void)
 	g_assert_null(pod_json_parse(nul, sizeof(nul) - 1, 100, &error));
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
 	g_clear_error(&error);
+	/* One at the end, which json-glib would not mind. */
+	g_assert_null(pod_json_parse(nul, 4, 100, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+	g_clear_error(&error);
 	g_assert_false(pod_json_check_length(nul, sizeof(nul) - 1, &error));
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
 }
