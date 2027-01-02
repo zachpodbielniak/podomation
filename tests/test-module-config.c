@@ -1010,8 +1010,8 @@ test_open_basic_auth(void)
         const gchar *pass;
         const gchar *said;    /* NULL: nothing */
     } settings[] = {
-        { NULL, NULL, "no auth_user configured, accepting all" },
-        { "",   NULL, "auth_user is set but empty, accepting all" },
+        { NULL, NULL, "make up events" },
+        { "",   NULL, "make up events" },
         { "me", NULL, "no auth_pass configured, accepting auth_user" },
         { "me", "",   "auth_pass is set but empty, accepting auth_user" },
         { "me", "pw", NULL }

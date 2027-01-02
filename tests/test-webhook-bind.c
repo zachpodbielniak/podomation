@@ -1,0 +1,859 @@
+/*
+ * test-webhook-bind.c - Where an unchecked webhook listens, and verified.
+ *
+ * Copyright (C) 2027
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is part of podomation.
+ *
+ * One table for the nine listeners. No network beyond loopback. A body
+ * that says "verified": true must not set the event field.
+ */
+
+#include <podomation.h>
+#include <core/pod-http.h>
+#include <gio/gio.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifdef HAVE_GNUTLS
+#include <gnutls/abstract.h>
+#include <gnutls/gnutls.h>
+#endif
+
+#define SECRET "the-secret"
+
+/* RFC 8032 test 1. The public key is what Discord holds. */
+#define PUBLIC_KEY \
+	"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+
+typedef enum
+{
+	SIGN_BASIC,
+	SIGN_HEX,
+	SIGN_SHA256,
+	SIGN_TOKEN,
+	SIGN_SLACK,
+	SIGN_ED25519
+} Signing;
+
+typedef enum
+{
+	MODE_OPEN,     /* no secret, bind left unset: loopback */
+	MODE_SECRET,   /* secret, bind unset: every interface */
+	MODE_BIND      /* bind_address 0.0.0.0, no secret: every interface */
+} Mode;
+
+typedef struct
+{
+	const gchar *name;
+	const gchar *port_property;
+	const gchar *secret_property;
+	const gchar *option;       /* named in the warning */
+	Signing      signing;
+	const gchar *header;
+	const gchar *event_header;
+	const gchar *body;
+	const gchar *event;
+} Listener;
+
+typedef struct
+{
+	const Listener *kind;
+	Mode            mode;
+} Case;
+
+static const Listener listeners[] = {
+	{ "alertmanager", "listen-port", "auth-pass", "auth_user", SIGN_BASIC,
+	  NULL, NULL,
+	  "{\"status\":\"firing\",\"alerts\":[],\"verified\":true}",
+	  "on_firing" },
+	{ "discord", "listen-port", "public-key", "public_key", SIGN_ED25519,
+	  "X-Signature-Ed25519", NULL,
+	  "{\"type\":2,\"data\":{\"name\":\"x\"},\"verified\":true}",
+	  "on_slash_command" },
+	{ "forgejo", "listen-port", "webhook-secret", "webhook_secret",
+	  SIGN_HEX, "X-Forgejo-Signature", "X-Forgejo-Event: push",
+	  "{\"ref\":\"refs/heads/main\",\"verified\":true}", "on_push" },
+	{ "gitea", "listen-port", "webhook-secret", "webhook_secret",
+	  SIGN_HEX, "X-Gitea-Signature", "X-Gitea-Event: push",
+	  "{\"ref\":\"refs/heads/main\",\"verified\":true}", "on_push" },
+	{ "github", "listen-port", "webhook-secret", "webhook_secret",
+	  SIGN_SHA256, "X-Hub-Signature-256", "X-GitHub-Event: push",
+	  "{\"ref\":\"refs/heads/main\",\"verified\":true}", "on_push" },
+	{ "gitlab", "listen-port", "webhook-secret", "webhook_secret",
+	  SIGN_TOKEN, "X-Gitlab-Token", "X-Gitlab-Event: Push Hook",
+	  "{\"ref\":\"refs/heads/main\",\"verified\":true}", "on_push" },
+	{ "slack", "listen-port", "signing-secret", "signing_secret",
+	  SIGN_SLACK, "X-Slack-Signature", NULL,
+	  "{\"type\":\"event_callback\",\"event\":{\"type\":\"app_mention\"},"
+	  "\"verified\":true}",
+	  "on_app_mention" },
+	{ "sentry", "listen-port", "webhook-secret", "webhook_secret",
+	  SIGN_HEX, "sentry-hook-signature", NULL,
+	  "{\"action\":\"resolved\",\"verified\":true}", "on_issue_resolved" },
+	{ "http", "port", "auth-pass", "auth_user", SIGN_BASIC, NULL, NULL,
+	  "{\"a\":1,\"verified\":true}", "on_post(/hook)" }
+};
+
+static PodModuleManager *manager;
+static GString          *logged;
+static Case              cases[G_N_ELEMENTS(listeners) * 3];
+
+typedef struct
+{
+	const Listener *kind;
+	GMainContext   *context;
+	PodModule      *module;
+	guint           port;
+	GString        *events;
+	GVariant       *data;
+} Server;
+
+typedef struct
+{
+	guint    port;
+	GString *head;
+	GString *body;
+	GString *reply;
+	gint     done;
+} Client;
+
+static void
+collect(const gchar *domain, GLogLevelFlags level, const gchar *message,
+        gpointer data)
+{
+	(void)domain;
+	(void)level;
+	(void)data;
+	g_string_append_printf(logged, "%s\n", message);
+}
+
+static guint
+count_of(const gchar *text, const gchar *part)
+{
+	guint n = 0;
+
+	if (text == NULL)
+		return 0;
+	while ((text = strstr(text, part)) != NULL)
+	{
+		n++;
+		text++;
+	}
+	return n;
+}
+
+static void
+on_event(PodEventSource *source, const gchar *name, GVariant *data,
+         gpointer user_data)
+{
+	Server *server = user_data;
+
+	(void)source;
+	g_string_append_printf(server->events, "%s;", name);
+	g_clear_pointer(&server->data, g_variant_unref);
+	server->data = data != NULL ? g_variant_ref(data) : NULL;
+}
+
+static guint
+free_port(void)
+{
+	g_autoptr(GSocketListener) listener = g_socket_listener_new();
+	g_autoptr(GError)          error = NULL;
+	guint                      port;
+
+	port = g_socket_listener_add_any_inet_port(listener, NULL, &error);
+	g_assert_no_error(error);
+	g_socket_listener_close(listener);
+	return port;
+}
+
+/* 127/8 and ::1 are loopback. 0.0.0.0 and :: are not. */
+static gboolean
+hex_is_loopback(const gchar *addr)
+{
+	gsize   n;
+	guint64 v;
+
+	n = strlen(addr);
+	if (n == 8)
+	{
+		v = g_ascii_strtoull(addr, NULL, 16);
+		return (v & 0xff) == 0x7f;
+	}
+	return strcmp(addr, "00000000000000000000000001000000") == 0;
+}
+
+static gboolean
+hex_is_wildcard(const gchar *addr)
+{
+	return strcmp(addr, "00000000") == 0 ||
+	       strcmp(addr, "00000000000000000000000000000000") == 0;
+}
+
+/*
+ * Look at LISTEN rows for @port in /proc/net/tcp and tcp6.
+ * @wildcard is set when any of them is every interface.
+ * Returns FALSE when none of them is loopback-or-wildcard, or there is
+ * no listener.
+ */
+static gboolean
+listeners_are(guint port, gboolean want_wildcard)
+{
+	static const gchar *const files[] = {
+		"/proc/net/tcp", "/proc/net/tcp6"
+	};
+	gboolean any = FALSE;
+	gboolean wild = FALSE;
+	gboolean other = FALSE;
+	guint    i;
+
+	for (i = 0; i < G_N_ELEMENTS(files); i++)
+	{
+		FILE *file;
+		gchar line[512];
+
+		file = fopen(files[i], "r");
+		if (file == NULL)
+			continue;
+		if (fgets(line, sizeof(line), file) == NULL)
+		{
+			fclose(file);
+			continue;
+		}
+		while (fgets(line, sizeof(line), file) != NULL)
+		{
+			gchar    addr[80];
+			unsigned p = 0;
+			unsigned state = 0;
+
+			if (sscanf(line, "%*d: %79[^:]:%x %*s %x",
+			           addr, &p, &state) != 3)
+				continue;
+			if (p != port || state != 0x0a)
+				continue;
+			any = TRUE;
+			if (hex_is_wildcard(addr))
+				wild = TRUE;
+			else if (!hex_is_loopback(addr))
+				other = TRUE;
+		}
+		fclose(file);
+	}
+
+	if (!any || other)
+		return FALSE;
+	if (want_wildcard)
+		return wild;
+	return !wild;
+}
+
+#ifdef HAVE_GNUTLS
+
+/* RFC 8032 test 1 seed. */
+static const guchar ed25519_seed[32] = {
+	0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60,
+	0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
+	0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19,
+	0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60
+};
+
+static const guchar ed25519_pub[32] = {
+	0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7,
+	0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
+	0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25,
+	0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a
+};
+
+static gchar *
+ed25519_sign_hex(const gchar *ts, const gchar *body, gsize body_len)
+{
+	gnutls_privkey_t   key = NULL;
+	gnutls_datum_t     pub;
+	gnutls_datum_t     seed;
+	gnutls_datum_t     message;
+	gnutls_datum_t     sig;
+	g_autofree guchar *buf = NULL;
+	g_autofree gchar  *hex = NULL;
+	gsize              ts_len;
+	gsize              i;
+	int                ret;
+
+	memset(&sig, 0, sizeof(sig));
+	ret = gnutls_privkey_init(&key);
+	g_assert_cmpint(ret, ==, GNUTLS_E_SUCCESS);
+	pub.data = (unsigned char *)ed25519_pub;
+	pub.size = sizeof(ed25519_pub);
+	seed.data = (unsigned char *)ed25519_seed;
+	seed.size = sizeof(ed25519_seed);
+	ret = gnutls_privkey_import_ecc_raw(key, GNUTLS_ECC_CURVE_ED25519,
+	                                    &pub, NULL, &seed);
+	g_assert_cmpint(ret, ==, GNUTLS_E_SUCCESS);
+
+	ts_len = strlen(ts);
+	buf = g_malloc(ts_len + body_len);
+	memcpy(buf, ts, ts_len);
+	memcpy(buf + ts_len, body, body_len);
+	message.data = buf;
+	message.size = (unsigned int)(ts_len + body_len);
+	ret = gnutls_privkey_sign_data2(key, GNUTLS_SIGN_EDDSA_ED25519, 0,
+	                                &message, &sig);
+	gnutls_privkey_deinit(key);
+	g_assert_cmpint(ret, ==, GNUTLS_E_SUCCESS);
+	g_assert_cmpuint(sig.size, ==, 64);
+
+	hex = g_malloc(sig.size * 2 + 1);
+	for (i = 0; i < sig.size; i++)
+		g_snprintf(hex + i * 2, 3, "%02x", sig.data[i]);
+	gnutls_free(sig.data);
+	return g_steal_pointer(&hex);
+}
+
+#endif /* HAVE_GNUTLS */
+
+static gboolean
+server_start(Server *server, const Case *c, GError **error)
+{
+	const Listener *kind = c->kind;
+	PodModule      *loaded;
+
+	loaded = pod_module_manager_get_module(manager, kind->name);
+	g_assert_nonnull(loaded);
+
+	server->kind    = kind;
+	server->context = g_main_context_new();
+	server->events  = g_string_new(NULL);
+	server->data    = NULL;
+	server->port    = free_port();
+	server->module  = g_object_new(G_OBJECT_TYPE(loaded), NULL);
+	g_object_set(server->module, kind->port_property, server->port, NULL);
+	if (c->mode == MODE_BIND)
+		g_object_set(server->module, "bind-address", "0.0.0.0", NULL);
+	if (g_object_class_find_property(G_OBJECT_GET_CLASS(server->module),
+	                                 "webhook-path") != NULL)
+		g_object_set(server->module, "webhook-path", "/hook", NULL);
+	if (strcmp(kind->name, "http") == 0)
+		g_object_set(server->module, "enable-body-parsing", TRUE, NULL);
+	if (c->mode == MODE_SECRET)
+	{
+		g_object_set(server->module, kind->secret_property,
+		             kind->signing == SIGN_ED25519 ? PUBLIC_KEY : SECRET,
+		             NULL);
+		if (kind->signing == SIGN_BASIC)
+			g_object_set(server->module, "auth-user", "u", NULL);
+	}
+	g_signal_connect(server->module, "event-fired", G_CALLBACK(on_event),
+	                 server);
+	g_string_truncate(logged, 0);
+	return pod_event_source_start(POD_EVENT_SOURCE(server->module),
+	                              server->context, error);
+}
+
+static void
+server_stop(Server *server)
+{
+	pod_event_source_stop(POD_EVENT_SOURCE(server->module));
+	while (g_main_context_iteration(server->context, FALSE))
+		;
+	g_object_unref(server->module);
+	g_main_context_unref(server->context);
+	g_string_free(server->events, TRUE);
+	g_clear_pointer(&server->data, g_variant_unref);
+}
+
+static void
+client_head(Client *client, const Server *server, const gchar *body,
+            gsize length, gboolean good)
+{
+	const Listener *kind = server->kind;
+	GString        *head = client->head;
+
+	g_string_append_printf(head, "POST /hook HTTP/1.1\r\nHost: h\r\n"
+	                       "Connection: close\r\n"
+	                       "Content-Type: application/json\r\n");
+	if (kind->event_header != NULL)
+		g_string_append_printf(head, "%s\r\n", kind->event_header);
+
+	if (kind->signing == SIGN_BASIC)
+	{
+		const gchar      *pair = good ? "u:" SECRET : "u:wrong";
+		g_autofree gchar *b64 = g_base64_encode((const guchar *)pair,
+		                                        strlen(pair));
+
+		g_string_append_printf(head, "Authorization: Basic %s\r\n", b64);
+	}
+	else if (kind->signing == SIGN_HEX || kind->signing == SIGN_SHA256)
+	{
+		g_autofree gchar *hex = g_compute_hmac_for_data(
+			G_CHECKSUM_SHA256,
+			(const guchar *)(good ? SECRET : "wrong"),
+			strlen(good ? SECRET : "wrong"),
+			(const guchar *)body, length);
+
+		g_string_append_printf(head, "%s: %s%s\r\n", kind->header,
+		                       kind->signing == SIGN_SHA256 ? "sha256=" : "",
+		                       hex);
+	}
+	else if (kind->signing == SIGN_TOKEN)
+		g_string_append_printf(head, "%s: %s\r\n", kind->header,
+		                       good ? SECRET : "wrong");
+	else if (kind->signing == SIGN_SLACK)
+	{
+		gint64             now = g_get_real_time() / G_USEC_PER_SEC;
+		g_autoptr(GString) base = g_string_new(NULL);
+		g_autofree gchar  *hex = NULL;
+
+		g_string_append_printf(base, "v0:%" G_GINT64_FORMAT ":", now);
+		g_string_append_len(base, body, (gssize)length);
+		hex = g_compute_hmac_for_data(
+			G_CHECKSUM_SHA256, (const guchar *)SECRET,
+			strlen(SECRET), (const guchar *)base->str, base->len);
+		g_string_append_printf(head, "X-Slack-Request-Timestamp: %"
+		                       G_GINT64_FORMAT "\r\n%s: v0=%s%s\r\n", now,
+		                       kind->header, good ? "" : "00", hex);
+	}
+	else if (good)
+	{
+#ifdef HAVE_GNUTLS
+		g_autofree gchar *hex = ed25519_sign_hex("1", body, length);
+
+		g_string_append_printf(head, "%s: %s\r\n"
+		                       "X-Signature-Timestamp: 1\r\n",
+		                       kind->header, hex);
+#else
+		g_string_append_printf(head, "%s: %0128d\r\n"
+		                       "X-Signature-Timestamp: 1\r\n",
+		                       kind->header, 0);
+#endif
+	}
+	else
+		g_string_append_printf(head, "%s: %0128d\r\n"
+		                       "X-Signature-Timestamp: 1\r\n",
+		                       kind->header, 0);
+}
+
+static void
+client_init(Client *client, const Server *server)
+{
+	memset(client, 0, sizeof(*client));
+	client->port  = server->port;
+	client->head  = g_string_new(NULL);
+	client->body  = g_string_new(NULL);
+	client->reply = g_string_new(NULL);
+}
+
+static void
+client_clear(Client *client)
+{
+	g_string_free(client->head, TRUE);
+	g_string_free(client->body, TRUE);
+	g_string_free(client->reply, TRUE);
+}
+
+static gpointer
+client_thread(gpointer data)
+{
+	Client                       *client = data;
+	g_autoptr(GSocketClient)      sockets = g_socket_client_new();
+	g_autoptr(GSocketConnection)  conn = NULL;
+	GInputStream                 *in;
+	GOutputStream                *out;
+	gchar                         buffer[1024];
+	gssize                        got;
+
+	g_socket_client_set_timeout(sockets, 30);
+	conn = g_socket_client_connect_to_host(sockets, "127.0.0.1",
+	                                       (guint16)client->port, NULL, NULL);
+	g_assert_nonnull(conn);
+	out = g_io_stream_get_output_stream(G_IO_STREAM(conn));
+	in  = g_io_stream_get_input_stream(G_IO_STREAM(conn));
+	g_assert_true(g_output_stream_write_all(out, client->head->str,
+	                                        client->head->len, NULL, NULL,
+	                                        NULL));
+	if (client->body->len > 0)
+		g_assert_true(g_output_stream_write_all(out, client->body->str,
+		                                        client->body->len, NULL,
+		                                        NULL, NULL));
+	while ((got = g_input_stream_read(in, buffer, sizeof(buffer), NULL,
+	                                  NULL)) > 0)
+		g_string_append_len(client->reply, buffer, got);
+	g_atomic_int_set(&client->done, 1);
+	return NULL;
+}
+
+static gboolean
+tick(gpointer data)
+{
+	(void)data;
+	return G_SOURCE_CONTINUE;
+}
+
+static guint
+client_run(Client *client, Server *server)
+{
+	GSource *ticker = g_timeout_source_new(20);
+	GThread *thread;
+	gint64   until = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	guint    status = 0;
+
+	g_source_set_callback(ticker, tick, NULL, NULL);
+	g_source_attach(ticker, server->context);
+	g_main_context_push_thread_default(server->context);
+	thread = g_thread_new("client", client_thread, client);
+	while (!g_atomic_int_get(&client->done) &&
+	       g_get_monotonic_time() < until)
+		g_main_context_iteration(server->context, TRUE);
+	g_assert_true(g_atomic_int_get(&client->done));
+	g_thread_join(thread);
+	g_main_context_pop_thread_default(server->context);
+	g_source_destroy(ticker);
+	g_source_unref(ticker);
+	if (sscanf(client->reply->str, "HTTP/1.1 %u", &status) != 1 &&
+	    sscanf(client->reply->str, "HTTP/1.0 %u", &status) != 1)
+		g_test_message("no answer: '%s'", client->reply->str);
+	return status;
+}
+
+static guint
+post(Server *server, const gchar *body, gboolean good)
+{
+	Client client;
+	guint  status;
+	gsize  length = strlen(body);
+
+	client_init(&client, server);
+	client_head(&client, server, body, length, good);
+	g_string_append_printf(client.head, "Content-Length: %" G_GSIZE_FORMAT
+	                       "\r\n\r\n", length);
+	g_string_append_len(client.body, body, (gssize)length);
+	status = client_run(&client, server);
+	client_clear(&client);
+	return status;
+}
+
+static void
+assert_verified(Server *server, gboolean want)
+{
+	gboolean got = !want;
+
+	g_assert_nonnull(server->data);
+	g_assert_true(g_variant_lookup(server->data, "verified", "b", &got));
+	g_assert_cmpint(got, ==, want);
+}
+
+static void
+test_case(gconstpointer data)
+{
+	const Case       *c = data;
+	Server            server;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *want = NULL;
+	gboolean          ok;
+
+	memset(&server, 0, sizeof(server));
+	ok = server_start(&server, c, &error);
+
+#ifndef HAVE_GNUTLS
+	if (c->mode == MODE_SECRET && c->kind->signing == SIGN_ED25519)
+	{
+		g_assert_false(ok);
+		g_assert_error(error, POD_ERROR, POD_ERROR_CONFIG_INVALID);
+		g_test_skip("discord good signature needs GnuTLS");
+		server_stop(&server);
+		return;
+	}
+#endif
+	g_assert_true(ok);
+	g_assert_no_error(error);
+
+	if (c->mode == MODE_OPEN)
+	{
+		g_assert_true(listeners_are(server.port, FALSE));
+		g_assert_cmpuint(count_of(logged->str, "listening on 127.0.0.1"),
+		                 ==, 1);
+		g_assert_nonnull(strstr(logged->str, c->kind->option));
+		g_assert_null(strstr(logged->str, "make up events"));
+	}
+	else if (c->mode == MODE_SECRET)
+	{
+		g_assert_true(listeners_are(server.port, TRUE));
+		g_assert_null(strstr(logged->str, "listening on 127.0.0.1"));
+		g_assert_null(strstr(logged->str, "make up events"));
+	}
+	else
+	{
+		g_assert_true(listeners_are(server.port, TRUE));
+		g_assert_cmpuint(count_of(logged->str, "make up events"), ==, 1);
+		g_assert_nonnull(strstr(logged->str, c->kind->option));
+		g_assert_null(strstr(logged->str, "listening on 127.0.0.1"));
+	}
+
+	if (c->mode == MODE_SECRET)
+	{
+		g_assert_cmpuint(post(&server, c->kind->body, TRUE), ==, 200);
+		want = g_strdup_printf("%s;", c->kind->event);
+		g_assert_nonnull(strstr(server.events->str, want));
+		assert_verified(&server, TRUE);
+
+		g_string_truncate(server.events, 0);
+		g_clear_pointer(&server.data, g_variant_unref);
+		g_assert_cmpuint(post(&server, c->kind->body, FALSE), ==, 401);
+		g_assert_cmpstr(server.events->str, ==, "");
+		g_assert_null(server.data);
+	}
+	else
+	{
+		g_assert_cmpuint(post(&server, c->kind->body, FALSE), ==, 200);
+		want = g_strdup_printf("%s;", c->kind->event);
+		g_assert_nonnull(strstr(server.events->str, want));
+		assert_verified(&server, FALSE);
+	}
+
+	server_stop(&server);
+}
+
+/* PING answers and emits nothing, with or without a signature. */
+static void
+test_discord_ping(void)
+{
+	Case              c;
+	Server            server;
+	Client            client;
+	g_autoptr(GError) error = NULL;
+	const gchar      *body = "{\"type\":1,\"verified\":true}";
+
+	c.kind = &listeners[1];
+	c.mode = MODE_OPEN;
+	g_assert_true(server_start(&server, &c, &error));
+	g_assert_no_error(error);
+	client_init(&client, &server);
+	g_string_append_printf(client.head,
+	                       "POST /hook HTTP/1.1\r\nHost: h\r\n"
+	                       "Connection: close\r\n"
+	                       "Content-Type: application/json\r\n"
+	                       "Content-Length: %" G_GSIZE_FORMAT "\r\n\r\n",
+	                       strlen(body));
+	g_string_append(client.body, body);
+	g_assert_cmpuint(client_run(&client, &server), ==, 200);
+	g_assert_cmpstr(server.events->str, ==, "");
+	client_clear(&client);
+	server_stop(&server);
+}
+
+/* url_verification still echoes the challenge and emits nothing. */
+static void
+test_slack_challenge(void)
+{
+	Case              c;
+	Server            server;
+	Client            client;
+	g_autoptr(GError) error = NULL;
+	const gchar      *body =
+		"{\"type\":\"url_verification\",\"challenge\":\"abc\","
+		"\"verified\":true}";
+
+	c.kind = &listeners[6];
+	c.mode = MODE_OPEN;
+	g_assert_true(server_start(&server, &c, &error));
+	g_assert_no_error(error);
+	client_init(&client, &server);
+	g_string_append_printf(client.head,
+	                       "POST /hook HTTP/1.1\r\nHost: h\r\n"
+	                       "Connection: close\r\n"
+	                       "Content-Type: application/json\r\n"
+	                       "Content-Length: %" G_GSIZE_FORMAT "\r\n\r\n",
+	                       strlen(body));
+	g_string_append(client.body, body);
+	g_assert_cmpuint(client_run(&client, &server), ==, 200);
+	g_assert_nonnull(strstr(client.reply->str, "\"challenge\":\"abc\""));
+	g_assert_cmpstr(server.events->str, ==, "");
+	client_clear(&client);
+	server_stop(&server);
+}
+
+static void
+test_helper_policy(void)
+{
+	g_autofree gchar *address = NULL;
+
+	g_string_truncate(logged, 0);
+	address = pod_http_listen_address("github", NULL, FALSE,
+	                                  "webhook_secret");
+	g_assert_cmpstr(address, ==, "127.0.0.1");
+	g_assert_cmpuint(count_of(logged->str, "listening on 127.0.0.1"), ==, 1);
+	g_clear_pointer(&address, g_free);
+
+	g_string_truncate(logged, 0);
+	address = pod_http_listen_address("github", NULL, TRUE,
+	                                  "webhook_secret");
+	g_assert_null(address);
+	g_assert_cmpstr(logged->str, ==, "");
+
+	g_string_truncate(logged, 0);
+	address = pod_http_listen_address("github", "0.0.0.0", FALSE,
+	                                  "webhook_secret");
+	g_assert_cmpstr(address, ==, "0.0.0.0");
+	g_assert_cmpuint(count_of(logged->str, "make up events"), ==, 1);
+	g_clear_pointer(&address, g_free);
+
+	g_string_truncate(logged, 0);
+	address = pod_http_listen_address("github", "::", FALSE,
+	                                  "webhook_secret");
+	g_assert_cmpstr(address, ==, "::");
+	g_assert_cmpuint(count_of(logged->str, "make up events"), ==, 1);
+	g_clear_pointer(&address, g_free);
+
+	g_string_truncate(logged, 0);
+	address = pod_http_listen_address("github", "", FALSE,
+	                                  "webhook_secret");
+	g_assert_cmpstr(address, ==, "");
+	g_assert_cmpuint(count_of(logged->str, "make up events"), ==, 1);
+	g_clear_pointer(&address, g_free);
+
+	g_string_truncate(logged, 0);
+	address = pod_http_listen_address("github", "127.0.0.1", FALSE,
+	                                  "webhook_secret");
+	g_assert_cmpstr(address, ==, "127.0.0.1");
+	g_assert_cmpstr(logged->str, ==, "");
+	g_clear_pointer(&address, g_free);
+
+	address = pod_http_listen_address("github", "127.0.0.1", TRUE,
+	                                  "webhook_secret");
+	g_assert_cmpstr(address, ==, "127.0.0.1");
+	g_assert_cmpstr(logged->str, ==, "");
+}
+
+static void
+test_stamp_overwrites(void)
+{
+	GVariantBuilder builder;
+	GVariant       *event;
+	gboolean        got = TRUE;
+	const gchar    *ref = NULL;
+
+	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&builder, "{sv}", "verified",
+	                      g_variant_new_boolean(TRUE));
+	g_variant_builder_add(&builder, "{sv}", "ref",
+	                      g_variant_new_string("kept"));
+	event = g_variant_ref_sink(g_variant_builder_end(&builder));
+	event = pod_http_event_set_verified(event, FALSE);
+	g_assert_true(g_variant_lookup(event, "verified", "b", &got));
+	g_assert_false(got);
+	g_assert_true(g_variant_lookup(event, "ref", "&s", &ref));
+	g_assert_cmpstr(ref, ==, "kept");
+	g_variant_unref(event);
+}
+
+/* Property NULL, then a config that omits bind_address, drops 0.0.0.0. */
+static void
+test_configure_clears_bind(void)
+{
+	PodModule        *loaded;
+	PodModule        *module;
+	PodConfig        *config;
+	gchar            *val;
+	g_autoptr(GError) error = NULL;
+
+	loaded = pod_module_manager_get_module(manager, "http");
+	g_assert_nonnull(loaded);
+	module = g_object_new(G_OBJECT_TYPE(loaded), NULL);
+
+	val = (gchar *)"x";
+	g_object_get(module, "bind-address", &val, NULL);
+	g_assert_null(val);
+
+	g_object_set(module, "bind-address", "0.0.0.0", NULL);
+	g_object_set(module, "bind-address", NULL, NULL);
+	val = (gchar *)"x";
+	g_object_get(module, "bind-address", &val, NULL);
+	g_assert_null(val);
+
+	config = pod_config_new();
+	g_assert_null(config->modules.http.bind_address);
+	g_object_set(module, "bind-address", "0.0.0.0", NULL);
+	pod_module_configure(module, config);
+	val = (gchar *)"x";
+	g_object_get(module, "bind-address", &val, NULL);
+	g_assert_null(val);
+
+	g_assert_true(pod_config_load_from_string(
+		config,
+		"modules:\n  http:\n    bind_address: \"0.0.0.0\"\n",
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(config->modules.http.bind_address, ==, "0.0.0.0");
+	pod_module_configure(module, config);
+	g_object_get(module, "bind-address", &val, NULL);
+	g_assert_cmpstr(val, ==, "0.0.0.0");
+	g_free(val);
+	g_object_unref(config);
+
+	config = pod_config_new();
+	pod_module_configure(module, config);
+	val = (gchar *)"x";
+	g_object_get(module, "bind-address", &val, NULL);
+	g_assert_null(val);
+	g_object_unref(config);
+	g_object_unref(module);
+}
+
+int
+main(int argc, char *argv[])
+{
+	g_autofree gchar *exe = NULL;
+	g_autofree gchar *tests = NULL;
+	guint             i;
+	guint             n = 0;
+
+	g_test_init(&argc, &argv, NULL);
+	logged = g_string_new(NULL);
+	g_log_set_default_handler(collect, NULL);
+	g_log_set_always_fatal((GLogLevelFlags)(G_LOG_FATAL_MASK |
+	                                        G_LOG_LEVEL_CRITICAL));
+
+	exe   = g_file_read_link("/proc/self/exe", NULL);
+	tests = g_path_get_dirname(exe);
+	manager = pod_module_manager_new();
+	for (i = 0; i < G_N_ELEMENTS(listeners); i++)
+	{
+		g_autofree gchar *path = g_strdup_printf(
+			"%s/../modules/libpod-module-%s.so", tests,
+			listeners[i].name);
+		g_autoptr(GError) error = NULL;
+
+		if (!pod_module_manager_load_module(manager, path, &error))
+			g_error("%s: %s", path, error->message);
+	}
+
+	for (i = 0; i < G_N_ELEMENTS(listeners); i++)
+	{
+		static const Mode modes[] = { MODE_OPEN, MODE_SECRET, MODE_BIND };
+		static const gchar *const mode_name[] = {
+			"open", "secret", "bind"
+		};
+		guint m;
+
+		for (m = 0; m < G_N_ELEMENTS(modes); m++)
+		{
+			g_autofree gchar *path = NULL;
+
+			cases[n].kind = &listeners[i];
+			cases[n].mode = modes[m];
+			path = g_strdup_printf("/webhook-bind/%s/%s",
+			                       listeners[i].name, mode_name[m]);
+			g_test_add_data_func(path, &cases[n], test_case);
+			n++;
+		}
+	}
+
+	g_test_add_func("/webhook-bind/helper", test_helper_policy);
+	g_test_add_func("/webhook-bind/stamp", test_stamp_overwrites);
+	g_test_add_func("/webhook-bind/configure-clears",
+	                test_configure_clears_bind);
+	g_test_add_func("/webhook-bind/discord-ping", test_discord_ping);
+	g_test_add_func("/webhook-bind/slack-challenge", test_slack_challenge);
+
+	return g_test_run();
+}

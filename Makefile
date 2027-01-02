@@ -154,6 +154,10 @@ $(OUTDIR)/tests/test-webhook-limits: $(TESTDIR)/test-webhook-limits.c $(LIB_STAT
 $(OUTDIR)/tests/test-lsp-completion $(OUTDIR)/tests/test-lsp-interpolation: $(OUTDIR)/tests/%: $(TESTDIR)/%.c $(LIB_STATIC) | $(OUTDIR)/tests modules
 	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS)
 
+# Same listeners. GnuTLS signs the Discord vector when the module can check it.
+$(OUTDIR)/tests/test-webhook-bind: $(TESTDIR)/test-webhook-bind.c $(LIB_STATIC) | $(OUTDIR)/tests modules
+	$(CC) $(CFLAGS) $(if $(shell pkg-config --exists gnutls && echo 1),-DHAVE_GNUTLS=1 $(shell pkg-config --cflags gnutls)) -I$(SRCDIR) -MMD -MP -MF $@.d $< -o $@ -Wl,--whole-archive $(LIB_STATIC) -Wl,--no-whole-archive $(LDFLAGS) $(shell pkg-config --libs gnutls 2>/dev/null)
+
 $(OUTDIR)/tests/test-ai-module: $(TESTDIR)/test-ai-module.c $(LIB_STATIC) $(AI_GLIB_STATIC) | $(OUTDIR)/tests
 	$(CC) $(CFLAGS) $(AI_GLIB_CFLAGS) -I$(SRCDIR) -Imodules/ai/base -Imodules/ai/chat -MMD -MP -MF $@.d $< -o $@ $(LIB_STATIC) $(AI_GLIB_STATIC) $(LDFLAGS) $(AI_GLIB_SYSTEM_LIBS)
 

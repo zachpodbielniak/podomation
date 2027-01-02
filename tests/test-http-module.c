@@ -242,7 +242,7 @@ test_http_module_property_port(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: bind-address property defaults to "0.0.0.0"                   */
+/* Test: bind-address property defaults to NULL                        */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -254,7 +254,7 @@ test_http_module_property_bind_address(void)
 	m = pod_http_module_new(8080);
 
 	g_object_get(m, "bind-address", &val, NULL);
-	g_assert_cmpstr(val, ==, "0.0.0.0");
+	g_assert_null(val);
 
 	g_free(val);
 	g_object_unref(m);
@@ -728,9 +728,9 @@ test_http_bind_address_not_an_ip(void)
 	m = pod_http_module_new(1);
 	g_object_set(m, "bind-address", "not-an-ip", NULL);
 
-	/* No auth_user: it says so. */
+	/* Set, and not loopback, and nobody is checked: one warning. */
 	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
-	                      "*no auth_user configured*");
+	                      "*make up events*");
 	g_assert_false(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
 	g_test_assert_expected_messages();
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
@@ -786,11 +786,8 @@ test_http_listens_where_and_how_it_is_told(void)
 
 	ctx = g_main_context_new();
 	g_assert_true(g_main_context_get_thread_default() == NULL);
-	/* No auth_user: it says so. */
-	g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
-	                      "*no auth_user configured*");
+	/* 127.0.0.1 was set by the operator: no open-port warning. */
 	g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), ctx, &error));
-	g_test_assert_expected_messages();
 	g_assert_no_error(error);
 
 	listeners = soup_server_get_listeners(m->server);

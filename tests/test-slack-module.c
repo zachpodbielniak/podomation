@@ -341,7 +341,7 @@ test_slack_module_property_listen_port_default(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Test: property bind-address default is "0.0.0.0"                   */
+/* Test: property bind-address default is NULL                        */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -353,7 +353,7 @@ test_slack_module_property_bind_address_default(void)
 	m = pod_slack_module_new();
 
 	g_object_get(m, "bind-address", &val, NULL);
-	g_assert_cmpstr(val, ==, "0.0.0.0");
+	g_assert_null(val);
 	g_free(val);
 
 	g_object_unref(m);
