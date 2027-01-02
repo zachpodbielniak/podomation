@@ -990,7 +990,65 @@ Three rules for the async form:
 2. Hold a =GCancellable=, cancel it in =stop()=, and unref it in =dispose()=.
 3. Check =monitoring= in the completion callback -- it can fire after the source stopped.
 
-The clipboard and camera modules follow this pattern end to end; copy from them.
+The clipboard and camera modules follow the skip above. A kick while one is out is dropped, not remembered. Their cancellable now kills the child's process group, the same way the deadline does, because =pod_subprocess_run_async()= honours it.
+
+*** Sources whose work blocks
+:PROPERTIES:
+:CUSTOM_ID: sources-whose-work-blocks
+:END:
+
+A poll that runs a program, or any other blocking call, does not run on the engine context. =PodSourceWork= (=src/core/pod-source-work.h=, Since 1.11.1) is the flight around that work, and it is what =fs_zfs=, =fs_btrfs= and =audio= use. The suite compiles it as =tests/test-source-work.c=.
+
+One run at a time. A kick while one is out is remembered once, the latest kick, and started when the run ends. Runs do not pile up behind a program that hangs. =stop()=, reload and dispose cancel the run and bump its generation; a result that arrives later is dropped, and a start after that does not take it. The worker is given copies. Module state changes only on the =GMainContext= =start()= was given, and events come out there in the same order as the synchronous poll did. A failed or timed-out run changes no state and raises no event; the next tick tries again.
+
+A program uses =pod_source_work_kick()= and =pod_subprocess_run_async()= on the pushed context. Pass =pod_source_work_cancellable()=: cancel kills the process group. Capture the generation at the start of the run and pass it to =pod_source_work_current()= and =pod_source_work_done()=. Hold the module with a =GWeakRef=, not a ref, so the last unref can dispose and kill the child. Do not touch the run struct after =pod_subprocess_run_async()= returns: a spawn failure completes the callback before the call returns.
+
+#+begin_src C
+static void
+probe_begin(PodSourceWork *work, gpointer data, gpointer user_data)
+{
+    MyModule *self = user_data;
+    ProbeRun *run;
+
+    (void)data;
+    run = g_new0(ProbeRun, 1);
+    g_weak_ref_init(&run->module, self);
+    run->work = pod_source_work_ref(work);
+    run->generation = pod_source_work_generation(work);
+    pod_source_work_push(work);
+    pod_subprocess_run_async(argv, NULL, timeout_ms,
+                             pod_source_work_cancellable(work),
+                             probe_done, run);
+    pod_source_work_pop(work);
+}
+
+static gboolean
+my_poll_cb(gpointer user_data)
+{
+    MyModule *self = user_data;
+
+    if (!self->monitoring)
+        return G_SOURCE_REMOVE;
+
+    pod_source_work_kick(self->work, NULL, NULL);
+    return G_SOURCE_CONTINUE;
+}
+#+end_src
+
+A blocking call that is not a program (an HTTP poll) uses =pod_source_work_call()=. The function runs on a thread and must not touch the module. The result is posted with =pod_idle_source_attach()= on the engine context and the thread returns. Do not use =g_task_run_in_thread()= or =g_main_context_invoke()= from that thread: a waiting invoke can run on the worker itself, and it deadlocks when =stop()= is on the engine thread and is not iterating.
+
+#+begin_src C
+static gpointer
+fetch(GCancellable *cancellable, gpointer data, GError **error)
+{
+    return my_blocking_request(data, cancellable, error);
+}
+
+pod_source_work_call(self->work, fetch, request, g_free,
+                     apply_body, g_free);
+#+end_src
+
+Small output may be parsed on the engine context. Large output is parsed where the work runs, before the result is posted.
 
 *** A parameter that names something is one argument
 :PROPERTIES:

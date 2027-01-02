@@ -468,6 +468,7 @@ make test                           # Run all
 
 ## Conventions
 
+- **The main thread does no I/O and no heavy compute.** A source whose poll blocks uses `PodSourceWork` (`src/core/pod-source-work.h`, since 1.11.1): one run at a time, one remembered follow-up, copies only on a worker, results applied on the context `start()` was given. Programs go through `pod_subprocess_run_async()` on that pushed context, and cancel kills the process group. A blocking call that is not a program uses `pod_source_work_call()`, which posts the result with `pod_idle_source_attach()` and returns. Do not use `g_task_run_in_thread()` or `g_main_context_invoke()` from that worker: a waiting invoke can run on the worker and deadlock a `stop()` that is not iterating. See `docs/module-development.org`.
 - **Never pass a non-literal string to `g_variant_new_string()`.** Use
   `pod_variant_new_string_lossy()` (`core/pod-util.h`): invalid UTF-8 is a
   GLib-CRITICAL and a dropped key, and command output, file data, headers and

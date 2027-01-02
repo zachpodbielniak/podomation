@@ -64,6 +64,7 @@
 #include "core/pod-params.h"
 #include "core/pod-util.h"
 #include "core/pod-source.h"
+#include "core/pod-source-work.h"
 
 /* secrets/ */
 #include "secrets/pod-secret-provider.h"
