@@ -942,7 +942,8 @@ test_reserved_headers(void)
 	static const gchar *const names[] = {
 		"hOsT", "content-LENGTH", "Transfer-encoding", "te", "TRAILER",
 		"connection", "Keep-alive", "proxy-Connection", "UpGrade",
-		"eXpect"
+		"eXpect",
+		"proxy-AUTHORIZATION"
 	};
 	Run   run;
 	guint i;

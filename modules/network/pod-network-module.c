@@ -377,6 +377,10 @@ network_read_string(GVariant     *params,
  * or is about the connection. libsoup sets those itself; one from a rule
  * goes out beside libsoup's own, and with headers taken from an event a
  * stranger would frame the request.
+ *
+ * Proxy-Authorization is the proxy's credential. Through the tunnel of an
+ * https proxy the request's headers reach the server and not the proxy, so
+ * it would hand the server the proxy's password.
  */
 static gboolean
 network_header_is_reserved(const gchar *name)
@@ -384,7 +388,7 @@ network_header_is_reserved(const gchar *name)
     static const gchar *const reserved[] = {
         "Host", "Content-Length", "Transfer-Encoding", "TE", "Trailer",
         "Connection", "Keep-Alive", "Proxy-Connection", "Upgrade", "Expect",
-        NULL
+        "Proxy-Authorization", NULL
     };
     guint i;
 
@@ -2897,7 +2901,7 @@ pod_network_module_get_help(PodModule *module)
         "  JSON cannot be written in a rule; give headers as \"${VAR}\".\n"
         "  Neither headers nor auth_header may set Host, Content-Length,\n"
         "  Transfer-Encoding, TE, Trailer, Connection, Keep-Alive,\n"
-        "  Proxy-Connection, Upgrade or Expect.\n"
+        "  Proxy-Connection, Upgrade, Expect or Proxy-Authorization.\n"
         "\n"
         "REDIRECTS\n"
         "  A request carrying a credential -- auth_type/auth_value, user:pass@\n"

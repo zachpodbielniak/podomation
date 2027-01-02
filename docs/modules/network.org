@@ -90,7 +90,7 @@ and write =headers: \"${API_HEADERS}\"=. An event field that holds a whole JSON 
 
 *Warning:* an object taken whole from an event lets whoever sends the event choose the headers of the request, =Authorization= among them. Do it only with a source you trust.
 
-Some headers cannot be set, by =headers= or by =auth_header=, in any case of letters: =Host=, =Content-Length=, =Transfer-Encoding=, =TE=, =Trailer=, =Connection=, =Keep-Alive=, =Proxy-Connection=, =Upgrade= and =Expect=. They frame the request, say who it is for or are about the connection, and the module's own request already does. A call that names one fails. So does a =headers= object with two names that differ only in case, as one value would silently replace the other.
+Some headers cannot be set, by =headers= or by =auth_header=, in any case of letters: =Host=, =Content-Length=, =Transfer-Encoding=, =TE=, =Trailer=, =Connection=, =Keep-Alive=, =Proxy-Connection=, =Upgrade=, =Expect= and =Proxy-Authorization=. All but the last frame the request, say who it is for or are about the connection, and the module's own request already does. =Proxy-Authorization= carries the proxy's password: through the tunnel of an =https= proxy a request header reaches the server and not the proxy. A call that names one fails. So does a =headers= object with two names that differ only in case, as one value would silently replace the other.
 
 An unset variable, or a field that is not there, gives an empty argument, which is an absent one: the request goes out without the headers. With =interpolation_strict= set, an unset variable fails the call instead.
 
