@@ -862,10 +862,12 @@ pod_http_listen_address(const gchar *module_name,
     if (senders_verified)
         return NULL;
 
-    g_warning("%s: callers are not checked, since 1.11.0, so this "
-              "listens on 127.0.0.1. Every local user can still send "
-              "an event. Set %s, or bind_address: \"0.0.0.0\".",
-              module_name, verify_option);
+    g_warning("%s: callers are not checked, because %s is not set. Since "
+              "1.11.0 such a listener is on 127.0.0.1 only, where every local "
+              "user can still send an event. To be reached from elsewhere, "
+              "set %s, or bind_address: \"0.0.0.0\" to take events from "
+              "anybody.",
+              module_name, verify_option, verify_option);
     return g_strdup("127.0.0.1");
 }
 
