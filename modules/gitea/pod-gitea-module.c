@@ -106,7 +106,7 @@ pod_gitea_module_get_help(PodModule *module)
         "  on_delete            Branch or tag deleted\n"
         "  on_fork              Repository forked\n"
         "  on_star              Repository starred/unstarred\n"
-        "  on_webhook_error     listed; a bad signature is 401 and no event\n"
+        "  on_webhook_error     Signature verification failed\n"
         "\n"
         "HANDLERS (outbound API calls)\n"
         "  create_issue         Create a new issue\n"
@@ -132,7 +132,8 @@ pod_gitea_module_get_help(PodModule *module)
         "NOTES\n"
         "  - If webhook_secret is set, all incoming webhooks are verified\n"
         "    via HMAC-SHA256 (X-Gitea-Signature). Invalid signatures receive\n"
-        "    401 and no event. If unset, webhooks are accepted and the\n"
+        "    401 and on_webhook_error (verified false; remote_addr is the\n"
+        "    sender's). If unset, webhooks are accepted and the\n"
         "    listener stays on 127.0.0.1 unless bind_address is set.\n"
         "    bind_address 0.0.0.0 or :: with no secret opens the port.\n"
         "  - Every event has verified (boolean): true only when this\n"
@@ -373,8 +374,8 @@ pod_gitea_module_class_init(PodGiteaModuleClass *klass)
         g_param_spec_string("bind-address", "Bind Address",
                             "Address to listen on. NULL (the default) is "
                             "127.0.0.1 until webhook_secret is set, and "
-                            "every interface once it is. An address set "
-                            "here is used as given.",
+                            "every interface once it is. \"\" is unset. An "
+                            "address set here is used as given.",
                             NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 

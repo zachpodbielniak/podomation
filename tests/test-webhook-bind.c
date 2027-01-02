@@ -41,7 +41,8 @@ typedef enum
 {
 	MODE_OPEN,     /* no secret, bind left unset: loopback */
 	MODE_SECRET,   /* secret, bind unset: every interface */
-	MODE_BIND      /* bind_address 0.0.0.0, no secret: every interface */
+	MODE_BIND,     /* bind_address 0.0.0.0, no secret: every interface */
+	MODE_EMPTY     /* bind_address "", no secret: same as leaving it out */
 } Mode;
 
 typedef struct
@@ -330,6 +331,8 @@ server_start(Server *server, const Case *c, GError **error)
 	g_object_set(server->module, kind->port_property, server->port, NULL);
 	if (c->mode == MODE_BIND)
 		g_object_set(server->module, "bind-address", "0.0.0.0", NULL);
+	else if (c->mode == MODE_EMPTY)
+		g_object_set(server->module, "bind-address", "", NULL);
 	if (g_object_class_find_property(G_OBJECT_GET_CLASS(server->module),
 	                                 "webhook-path") != NULL)
 		g_object_set(server->module, "webhook-path", "/hook", NULL);
@@ -543,6 +546,17 @@ assert_body(const gchar *reply, const gchar *want)
 	g_assert_cmpstr(split + 4, ==, want);
 }
 
+/* slack, discord, gitea, forgejo, sentry. The other four stay silent. */
+static gboolean
+bad_signature_is_an_event(const gchar *name)
+{
+	return strcmp(name, "discord") == 0 ||
+	       strcmp(name, "forgejo") == 0 ||
+	       strcmp(name, "gitea") == 0 ||
+	       strcmp(name, "slack") == 0 ||
+	       strcmp(name, "sentry") == 0;
+}
+
 static void
 assert_verified(Server *server, gboolean want)
 {
@@ -610,8 +624,33 @@ test_case(gconstpointer data)
 		g_string_truncate(server.events, 0);
 		g_clear_pointer(&server.data, g_variant_unref);
 		g_assert_cmpuint(post(&server, c->kind->body, FALSE), ==, 401);
-		g_assert_cmpstr(server.events->str, ==, "");
-		g_assert_null(server.data);
+		if (bad_signature_is_an_event(c->kind->name))
+		{
+			const gchar *err = NULL;
+
+			g_assert_cmpstr(server.events->str, ==,
+			                "on_webhook_error;");
+			assert_verified(&server, FALSE);
+			g_assert_true(g_variant_lookup(server.data, "error",
+			                               "&s", &err));
+			g_assert_nonnull(err);
+			g_assert_cmpstr(err, !=, "");
+			if (strcmp(c->kind->name, "gitea") == 0 ||
+			    strcmp(c->kind->name, "forgejo") == 0)
+			{
+				const gchar *addr = NULL;
+
+				g_assert_true(g_variant_lookup(server.data,
+				                               "remote_addr",
+				                               "&s", &addr));
+				g_assert_nonnull(addr);
+			}
+		}
+		else
+		{
+			g_assert_cmpstr(server.events->str, ==, "");
+			g_assert_null(server.data);
+		}
 	}
 	else
 	{
@@ -710,6 +749,24 @@ test_slack_challenge(void)
 	server_stop(&server);
 }
 
+/* "" must not open every interface. http stands in for the nine. */
+static void
+test_empty_bind(void)
+{
+	Case              c;
+	Server            server;
+	g_autoptr(GError) error = NULL;
+
+	c.kind = &listeners[8];
+	c.mode = MODE_EMPTY;
+	g_assert_true(server_start(&server, &c, &error));
+	g_assert_no_error(error);
+	g_assert_true(listeners_are(server.port, FALSE));
+	g_assert_cmpuint(count_of(logged->str, "listening on 127.0.0.1"), ==, 1);
+	g_assert_null(strstr(logged->str, "make up events"));
+	server_stop(&server);
+}
+
 static void
 test_helper_policy(void)
 {
@@ -745,9 +802,16 @@ test_helper_policy(void)
 	g_string_truncate(logged, 0);
 	address = pod_http_listen_address("github", "", FALSE,
 	                                  "webhook_secret");
-	g_assert_cmpstr(address, ==, "");
-	g_assert_cmpuint(count_of(logged->str, "make up events"), ==, 1);
+	g_assert_cmpstr(address, ==, "127.0.0.1");
+	g_assert_cmpuint(count_of(logged->str, "listening on 127.0.0.1"), ==, 1);
+	g_assert_null(strstr(logged->str, "make up events"));
 	g_clear_pointer(&address, g_free);
+
+	g_string_truncate(logged, 0);
+	address = pod_http_listen_address("github", "", TRUE,
+	                                  "webhook_secret");
+	g_assert_null(address);
+	g_assert_cmpstr(logged->str, ==, "");
 
 	g_string_truncate(logged, 0);
 	address = pod_http_listen_address("github", "127.0.0.1", FALSE,
@@ -887,6 +951,7 @@ main(int argc, char *argv[])
 	}
 
 	g_test_add_func("/webhook-bind/helper", test_helper_policy);
+	g_test_add_func("/webhook-bind/empty-bind", test_empty_bind);
 	g_test_add_func("/webhook-bind/stamp", test_stamp_overwrites);
 	g_test_add_func("/webhook-bind/configure-clears",
 	                test_configure_clears_bind);

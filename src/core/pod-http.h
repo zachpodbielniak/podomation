@@ -363,11 +363,15 @@ GBytes *pod_http_send_and_read_prefix_finish(SoupSession   *session,
  * The address to give pod_http_server_listen(). One place, so the nine
  * webhook listeners share one policy.
  *
- * An address the operator set is returned as given. When senders are
- * not verified and that address is not a loopback address, one warning
- * says anybody who can reach the port can make up events, and names
- * @verify_option. Loopback is #GInetAddress, not a string compare.
- * `0.0.0.0`, `::` and `""` are every interface.
+ * An address the operator set is returned as given. %NULL and `""` are
+ * both unset: an empty string in the same file means there is none
+ * (`webhook_secret: ""`), and emptying this field must not open the
+ * port. `0.0.0.0` and `::` are what listens on every interface.
+ *
+ * When senders are not verified and a set address is not a loopback
+ * address, one warning says anybody who can reach the port can make up
+ * events, and names @verify_option. Loopback is #GInetAddress, not a
+ * string compare.
  *
  * With nothing set and senders verified, the return is %NULL: every
  * interface, as before. With nothing set and senders not verified, the

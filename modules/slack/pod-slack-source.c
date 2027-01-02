@@ -449,8 +449,10 @@ pod_slack_webhook_handler(SoupServer        *server,
         req_headers, "X-Slack-Request-Timestamp");
 
     /*
-     * A bad signature is 401 and no event. url_verification below is
-     * unchanged: it answers the challenge and emits nothing.
+     * A bad signature is 401 and on_webhook_error with verified FALSE:
+     * that event's fields come from whoever sent the request.
+     * url_verification below is unchanged: it answers the challenge
+     * and emits nothing.
      */
     verified = self->signing_secret != NULL &&
                self->signing_secret[0] != '\0';
@@ -460,11 +462,25 @@ pod_slack_webhook_handler(SoupServer        *server,
                                     sig_header, ts_header,
                                     body_str, body_len))
         {
+            GVariantBuilder eb;
+            GVariant       *err_data;
+
             g_warning("slack: invalid webhook signature");
             soup_server_message_set_status(msg, 401, NULL);
             soup_server_message_set_response(msg, "text/plain",
                                              SOUP_MEMORY_STATIC,
                                              "Invalid signature", 17);
+
+            g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&eb, "{sv}", "error",
+                                  g_variant_new_string(
+                                      "Invalid signature"));
+            err_data = g_variant_ref_sink(g_variant_builder_end(&eb));
+            err_data = pod_http_event_set_verified(err_data, FALSE);
+            g_signal_emit_by_name(self, "event-fired",
+                                  "on_webhook_error", err_data);
+            g_variant_unref(err_data);
+
             g_bytes_unref(body_bytes);
             return;
         }

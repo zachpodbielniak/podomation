@@ -819,15 +819,13 @@ pod_http_message_refuse_json(SoupServerMessage *message,
 
 /*
  * Loopback is the address itself, not its text. 0.0.0.0 and :: parse
- * and are not loopback; an empty string and a host name do not parse.
+ * and are not loopback. A host name does not parse. The caller does
+ * not pass NULL or "": those are unset, not an address.
  */
 static gboolean
 address_is_loopback(const gchar *bind_address)
 {
     g_autoptr(GInetAddress) address = NULL;
-
-    if (bind_address == NULL || bind_address[0] == '\0')
-        return FALSE;
 
     address = g_inet_address_new_from_string(bind_address);
     if (address == NULL)
@@ -845,15 +843,18 @@ pod_http_listen_address(const gchar *module_name,
     g_return_val_if_fail(module_name != NULL, NULL);
     g_return_val_if_fail(verify_option != NULL, NULL);
 
-    /* Set, including "" and the wildcards. NULL is the unset state. */
-    if (bind_address != NULL)
+    /*
+     * NULL and "" are unset. An empty string in this file means there
+     * is none (webhook_secret: ""), and pod_http_server_listen() would
+     * take "" as every interface. 0.0.0.0 and :: are what opens it.
+     */
+    if (bind_address != NULL && bind_address[0] != '\0')
     {
         if (!senders_verified && !address_is_loopback(bind_address))
             g_warning("%s: bind_address '%s' is not loopback and %s is "
                       "not set; anybody who can reach the port can make "
                       "up events. Set %s.",
-                      module_name,
-                      bind_address[0] != '\0' ? bind_address : "(empty)",
+                      module_name, bind_address,
                       verify_option, verify_option);
         return g_strdup(bind_address);
     }

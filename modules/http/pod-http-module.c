@@ -378,16 +378,16 @@ pod_http_module_class_init(PodHttpModuleClass *klass)
      * PodHttpModule:bind-address:
      *
      * Address to listen on. %NULL (the default) is 127.0.0.1 until
-     * auth_user is set, and every interface once it is. An address set
-     * here is used as given, including "0.0.0.0".
+     * auth_user is set, and every interface once it is. "" is unset,
+     * the same as %NULL. "0.0.0.0" and "::" are every interface.
      */
     http_properties[PROP_BIND_ADDRESS] =
         g_param_spec_string("bind-address",
                             "Bind Address",
                             "Address to listen on. NULL (the default) is "
                             "127.0.0.1 until auth_user is set, and every "
-                            "interface once it is. An address set here is "
-                            "used as given.",
+                            "interface once it is. \"\" is unset. An address "
+                            "set here is used as given.",
                             NULL,
                             G_PARAM_READWRITE |
                             G_PARAM_CONSTRUCT |

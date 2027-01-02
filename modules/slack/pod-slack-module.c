@@ -114,7 +114,7 @@ pod_slack_module_get_help(PodModule *module)
         "  on_member_joined    Member joined channel\n"
         "    Data: channel, user\n"
         "\n"
-        "  on_webhook_error    Listed; a bad signature is 401 and no event\n"
+        "  on_webhook_error    Signature verification failure\n"
         "    Data: error\n"
         "\n"
         "HANDLERS (outbound Slack Web API calls)\n"
@@ -144,8 +144,9 @@ pod_slack_module_get_help(PodModule *module)
         "    => slack->post_message(\"{event->channel}\", \"Hello!\");\n"
         "\n"
         "NOTES\n"
-        "  - A bad signature is 401 and no event. url_verification still\n"
-        "    answers the challenge and emits nothing.\n"
+        "  - A bad signature is 401 and on_webhook_error, verified false:\n"
+        "    its fields come from whoever sent the request.\n"
+        "    url_verification still answers the challenge and emits nothing.\n"
         "  - With no signing_secret the listener stays on 127.0.0.1 unless\n"
         "    bind_address is set. \"0.0.0.0\" or \"::\" with no secret opens\n"
         "    the port: anybody who can reach it can make up events.\n"
@@ -364,8 +365,8 @@ pod_slack_module_class_init(PodSlackModuleClass *klass)
         g_param_spec_string("bind-address", "Bind Address",
                             "Address to listen on. NULL (the default) is "
                             "127.0.0.1 until signing_secret is set, and every "
-                            "interface once it is. An address set here is "
-                            "used as given.",
+                            "interface once it is. \"\" is unset. An address "
+                            "set here is used as given.",
                             NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 

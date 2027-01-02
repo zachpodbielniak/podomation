@@ -218,7 +218,9 @@ pod_sentry_webhook_handler(SoupServer        *server,
         req_headers, "sentry-hook-signature");
 
     /*
-     * A bad signature is 401 and no event. verified is this request.
+     * A bad signature is 401 and on_webhook_error with verified FALSE.
+     * That event's fields come from whoever sent the request. verified
+     * on a real event is this request.
      */
     verified = self->webhook_secret != NULL && self->webhook_secret[0] != '\0';
     if (verified)
@@ -231,6 +233,7 @@ pod_sentry_webhook_handler(SoupServer        *server,
             soup_server_message_set_response(msg, "text/plain",
                                              SOUP_MEMORY_STATIC,
                                              "Invalid signature", 17);
+            emit_webhook_error(self, "Invalid webhook signature", FALSE);
             g_bytes_unref(body_bytes);
             return;
         }

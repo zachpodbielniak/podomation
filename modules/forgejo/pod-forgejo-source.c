@@ -626,8 +626,10 @@ pod_forgejo_webhook_handler(SoupServer        *server,
             req_headers, "X-Gitea-Signature");
 
     /*
-     * A bad signature is 401 and no event. verified is this request:
-     * true only when the secret is set and the signature matched.
+     * A bad signature is 401 and on_webhook_error with verified FALSE.
+     * remote_addr is whoever sent it. verified on a real event is this
+     * request: true only when the secret is set and the signature
+     * matched.
      */
     verified = self->webhook_secret != NULL && self->webhook_secret[0] != '\0';
     if (verified)
@@ -635,7 +637,29 @@ pod_forgejo_webhook_handler(SoupServer        *server,
         if (!forgejo_verify_signature(self->webhook_secret,
                                       sig_header, body_str, body_len))
         {
+            GVariantBuilder err_builder;
+            GVariant       *err_data;
+            const gchar    *remote_addr;
+
             g_warning("forgejo: invalid webhook signature");
+
+            remote_addr = soup_server_message_get_remote_host(msg);
+            if (remote_addr == NULL)
+                remote_addr = "";
+
+            g_variant_builder_init(&err_builder, G_VARIANT_TYPE("a{sv}"));
+            g_variant_builder_add(&err_builder, "{sv}", "error",
+                                  g_variant_new_string(
+                                      "HMAC-SHA256 signature mismatch"));
+            g_variant_builder_add(&err_builder, "{sv}", "remote_addr",
+                                  pod_variant_new_string_lossy(remote_addr));
+            err_data = g_variant_ref_sink(
+                g_variant_builder_end(&err_builder));
+            err_data = pod_http_event_set_verified(err_data, FALSE);
+            g_signal_emit_by_name(self, "event-fired",
+                                  "on_webhook_error", err_data);
+            g_variant_unref(err_data);
+
             soup_server_message_set_status(msg, 401, NULL);
             soup_server_message_set_response(msg, "text/plain",
                                              SOUP_MEMORY_STATIC,

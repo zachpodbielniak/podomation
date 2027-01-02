@@ -560,8 +560,9 @@ pod_discord_webhook_handler(SoupServer        *server,
 
     /*
      * An empty public_key is no check: discord_verify_signature()
-     * returns TRUE in that case. A set key that fails is 401 and no
-     * event. PING below is unchanged.
+     * returns TRUE in that case. A set key that fails is 401 and
+     * on_webhook_error with verified FALSE: that event's fields come
+     * from whoever sent the request. PING below is unchanged.
      */
     sig_header = soup_message_headers_get_one(
         req_headers, "X-Signature-Ed25519");
@@ -573,11 +574,25 @@ pod_discord_webhook_handler(SoupServer        *server,
                                   sig_header, ts_header,
                                   body_str, body_len))
     {
+        GVariantBuilder eb;
+        GVariant       *err_data;
+
         g_warning("discord: invalid Ed25519 signature");
         soup_server_message_set_status(msg, 401, NULL);
         soup_server_message_set_response(msg, "text/plain",
                                          SOUP_MEMORY_STATIC,
                                          "Invalid request signature", 24);
+
+        g_variant_builder_init(&eb, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&eb, "{sv}", "error",
+                              g_variant_new_string(
+                                  "Invalid request signature"));
+        err_data = g_variant_ref_sink(g_variant_builder_end(&eb));
+        err_data = pod_http_event_set_verified(err_data, FALSE);
+        g_signal_emit_by_name(self, "event-fired",
+                              "on_webhook_error", err_data);
+        g_variant_unref(err_data);
+
         g_bytes_unref(body_bytes);
         return;
     }

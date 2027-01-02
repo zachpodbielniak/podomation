@@ -107,7 +107,7 @@ pod_discord_module_get_help(PodModule *module)
         "  on_button_click     Button component click (type=3, component_type=2)\n"
         "    Data: custom_id, channel_id, user_id, username, message_id\n"
         "\n"
-        "  on_webhook_error    Listed; a bad signature is 401 and no event\n"
+        "  on_webhook_error    Ed25519 verification failure\n"
         "    Data: error\n"
         "\n"
         "HANDLERS (outbound Discord REST API v10)\n"
@@ -143,8 +143,9 @@ pod_discord_module_get_help(PodModule *module)
         "         \"Pong!\");\n"
         "\n"
         "NOTES\n"
-        "  - A bad signature is 401 and no event. PING (type=1) still answers\n"
-        "    {\"type\":1} and emits nothing.\n"
+        "  - A bad signature is 401 and on_webhook_error, verified false:\n"
+        "    its fields come from whoever sent the request. PING (type=1)\n"
+        "    still answers {\"type\":1} and emits nothing.\n"
         "  - With no public_key the listener stays on 127.0.0.1 unless\n"
         "    bind_address is set. \"0.0.0.0\" or \"::\" with no key opens the\n"
         "    port: anybody who can reach it can make up events.\n"
@@ -384,8 +385,8 @@ pod_discord_module_class_init(PodDiscordModuleClass *klass)
         g_param_spec_string("bind-address", "Bind Address",
                             "Address to listen on. NULL (the default) is "
                             "127.0.0.1 until public_key is set, and every "
-                            "interface once it is. An address set here is "
-                            "used as given.",
+                            "interface once it is. \"\" is unset. An address "
+                            "set here is used as given.",
                             NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 

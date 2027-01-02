@@ -375,8 +375,8 @@ pod_alertmanager_module_class_init(PodAlertmanagerModuleClass *klass)
         g_param_spec_string("bind-address", "Bind Address",
                             "Address to listen on. NULL (the default) is "
                             "127.0.0.1 until auth_user is set, and every "
-                            "interface once it is. An address set here is "
-                            "used as given.",
+                            "interface once it is. \"\" is unset. An address "
+                            "set here is used as given.",
                             NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 

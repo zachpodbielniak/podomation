@@ -114,7 +114,7 @@ pod_sentry_module_get_help(PodModule *module)
         "    Data: issue_id (string), title (string), count (int64),\n"
         "          level (string)\n"
         "\n"
-        "  on_webhook_error    Parse failure (a bad signature is 401, no event)\n"
+        "  on_webhook_error    Signature or parse failure\n"
         "    Data: error (string)\n"
         "\n"
         "HANDLERS (outbound API calls)\n"
@@ -140,7 +140,9 @@ pod_sentry_module_get_help(PodModule *module)
         "  - Configure the webhook URL in Sentry under Organization Settings\n"
         "    > Developer Settings > Internal Integrations.\n"
         "  - The sentry-hook-signature header is HMAC-SHA256 of the raw body.\n"
-        "    A bad signature is 401 and no event. With no webhook_secret the\n"
+        "    A bad signature is 401 and on_webhook_error, verified false:\n"
+        "    its fields come from whoever sent the request. With no\n"
+        "    webhook_secret the\n"
         "    listener stays on 127.0.0.1 unless bind_address is set.\n"
         "    bind_address 0.0.0.0 or :: with no secret opens the port.\n"
         "  - Every event has verified (boolean): true only when this\n"
@@ -399,8 +401,8 @@ pod_sentry_module_class_init(PodSentryModuleClass *klass)
         g_param_spec_string("bind-address", "Bind Address",
                             "Address to listen on. NULL (the default) is "
                             "127.0.0.1 until webhook_secret is set, and "
-                            "every interface once it is. An address set "
-                            "here is used as given.",
+                            "every interface once it is. \"\" is unset. An "
+                            "address set here is used as given.",
                             NULL,
                             G_PARAM_READWRITE | G_PARAM_CONSTRUCT);
 
