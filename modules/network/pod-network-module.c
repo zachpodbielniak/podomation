@@ -46,7 +46,17 @@ struct _PodNetworkModule
     guint        timeout_seconds;
     gchar       *default_user_agent;
     guint        max_redirects;
+    guint        max_response_bytes;
 };
+
+enum
+{
+    NETWORK_PROP_0,
+    NETWORK_PROP_MAX_RESPONSE_BYTES,
+    NETWORK_N_PROPS
+};
+
+static GParamSpec *network_properties[NETWORK_N_PROPS];
 
 /* Forward declaration for interface init */
 static void pod_network_module_event_handler_init(PodEventHandlerInterface *iface);
@@ -404,12 +414,143 @@ request_carries_credentials(const gchar *url,
     return FALSE;
 }
 
+/* ------------------------------------------------------------------ */
+/* What the answers under way may weigh together                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * As many as 64 rules can be waiting for an answer each, so a limit for
+ * one is not a limit for the process. This is the one for all of them:
+ * what has been read, and not yet been given to the engine.
+ */
+#define NETWORK_ANSWER_BUDGET ((gsize)128 * 1024 * 1024)
+
+G_LOCK_DEFINE_STATIC(network_held);
+static gsize network_held;
+
+/*
+ * One handler's share of it. The worker thread that reads and the handler
+ * that waits each have a reference, and the share is given back with the
+ * last: the answer is on its way to the engine until the handler has it,
+ * and a worker nobody waits for still holds what it has read.
+ */
+typedef struct
+{
+    gint  references;   /* atomic */
+    gsize bytes;        /* under network_held */
+} NetworkHold;
+
+static NetworkHold *
+network_hold_new(void)
+{
+    NetworkHold *hold = g_new0(NetworkHold, 1);
+
+    hold->references = 1;
+    return hold;
+}
+
+static NetworkHold *
+network_hold_ref(NetworkHold *hold)
+{
+    g_atomic_int_inc(&hold->references);
+    return hold;
+}
+
+static void
+network_hold_unref(NetworkHold *hold)
+{
+    if (!g_atomic_int_dec_and_test(&hold->references))
+        return;
+
+    G_LOCK(network_held);
+    network_held -= hold->bytes;
+    G_UNLOCK(network_held);
+    g_free(hold);
+}
+
+/* Adds @bytes to what @hold has. It fails, and does not wait, if that is
+ * more than there is room for. */
+static gboolean
+network_hold_take(NetworkHold  *hold,
+                  gsize         bytes,
+                  GError      **error)
+{
+    gboolean room;
+
+    G_LOCK(network_held);
+    room = bytes <= NETWORK_ANSWER_BUDGET - network_held;
+    if (room)
+    {
+        network_held += bytes;
+        hold->bytes  += bytes;
+    }
+    G_UNLOCK(network_held);
+
+    if (!room)
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                    "the answers under way are together larger than the "
+                    "%" G_GSIZE_FORMAT " bytes allowed for all of them",
+                    NETWORK_ANSWER_BUDGET);
+    return room;
+}
+
+/* The error of an answer that is over max_response_bytes. */
+static void
+network_set_too_large(GError      **error,
+                      const gchar  *what,
+                      guint         limit)
+{
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                "%s larger than the %u bytes allowed (max_response_bytes)",
+                what, limit);
+}
+
+/*
+ * @body as the string that goes into a result, repaired where it is not
+ * UTF-8. A repair makes three bytes of one, so the limit is looked at
+ * again: @room is what the string may have. What the repair added is taken
+ * from the budget. An answer ends at its first NUL.
+ */
+static gchar *
+network_answer_text(GBytes       *body,
+                    gsize         room,
+                    const gchar  *what,
+                    guint         limit,
+                    NetworkHold  *hold,
+                    GError      **error)
+{
+    gsize             length = 0;
+    const gchar      *data   = g_bytes_get_data(body, &length);
+    g_autofree gchar *text   = NULL;
+    gsize             made;
+
+    text = length > 0 ? g_strndup(data, length) : g_strdup("");
+    if (!g_utf8_validate(text, -1, NULL))
+    {
+        gchar *valid = g_utf8_make_valid(text, -1);
+
+        g_debug("Network: replaced invalid UTF-8");
+        g_free(text);
+        text = valid;
+    }
+
+    made = strlen(text);
+    if (made > room)
+    {
+        network_set_too_large(error, what, limit);
+        return NULL;
+    }
+    if (made > length && !network_hold_take(hold, made - length, error))
+        return NULL;
+    return (gchar *)g_steal_pointer(&text);
+}
+
 /*
  * Build a standard HTTP response a{sv} dict with status_code,
- * message_body, and response_header.
+ * message_body, and response_header. @text is taken.
  */
 static GVariant *
-build_http_response(SoupMessage *msg, GBytes *response_body)
+build_http_response(SoupMessage *msg, gchar *text)
 {
     GVariantBuilder builder;
     GVariantBuilder header_builder;
@@ -417,31 +558,18 @@ build_http_response(SoupMessage *msg, GBytes *response_body)
     SoupMessageHeadersIter iter;
     const gchar *hdr_name;
     const gchar *hdr_value;
-    guint status_code;
-    gsize body_len = 0;
-    const gchar *body_data = NULL;
-    gchar *body_copy;
-
-    status_code = soup_message_get_status(msg);
-
-    if (response_body != NULL)
-        body_data = g_bytes_get_data(response_body, &body_len);
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
 
     /* status_code */
     g_variant_builder_add(&builder, "{sv}",
                           "status_code",
-                          g_variant_new_uint32(status_code));
+                          g_variant_new_uint32(soup_message_get_status(msg)));
 
     /* message_body */
-    body_copy = (body_data != NULL && body_len > 0)
-        ? g_strndup(body_data, body_len)
-        : g_strdup("");
     g_variant_builder_add(&builder, "{sv}",
                           "message_body",
-                          pod_variant_new_string_lossy(body_copy));
-    g_free(body_copy);
+                          g_variant_new_take_string(text));
 
     /* response_header as a{ss} */
     g_variant_builder_init(&header_builder, G_VARIANT_TYPE("a{ss}"));
@@ -462,6 +590,32 @@ build_http_response(SoupMessage *msg, GBytes *response_body)
     return g_variant_builder_end(&builder);
 }
 
+/* Gives @msg the body that @params name, if they name one. */
+static void
+apply_request_body(SoupMessage *msg,
+                   const gchar *method,
+                   GVariant    *params)
+{
+    const gchar *body_str     = get_string_param(params, "body");
+    const gchar *content_type = get_string_param(params, "content_type");
+    const gchar *ct;
+    GBytes      *request_body;
+
+    if (body_str == NULL || body_str[0] == '\0')
+        return;
+
+    if (content_type != NULL && content_type[0] != '\0')
+        ct = content_type;
+    else if (g_strcmp0(method, SOUP_METHOD_POST) == 0)
+        ct = "application/x-www-form-urlencoded";
+    else
+        ct = "application/json";
+
+    request_body = g_bytes_new(body_str, strlen(body_str));
+    soup_message_set_request_body_from_bytes(msg, ct, request_body);
+    g_bytes_unref(request_body);
+}
+
 /*
  * Create a SoupMessage for the given HTTP method and URL,
  * applying body, content_type, auth, and custom headers.
@@ -472,8 +626,6 @@ create_http_message(const gchar *method,
                     GVariant    *params)
 {
     SoupMessage *msg;
-    const gchar *body_str;
-    const gchar *content_type;
     const gchar *headers_json;
 
     msg = pod_http_message_new(method, url,
@@ -483,27 +635,10 @@ create_http_message(const gchar *method,
     if (msg == NULL)
         return NULL;
 
-    body_str     = get_string_param(params, "body");
-    content_type = get_string_param(params, "content_type");
     headers_json = get_string_param(params, "headers");
 
     /* Set request body if provided */
-    if (body_str != NULL && body_str[0] != '\0')
-    {
-        GBytes *request_body;
-        const gchar *ct;
-
-        if (content_type != NULL && content_type[0] != '\0')
-            ct = content_type;
-        else if (g_strcmp0(method, SOUP_METHOD_POST) == 0)
-            ct = "application/x-www-form-urlencoded";
-        else
-            ct = "application/json";
-
-        request_body = g_bytes_new(body_str, strlen(body_str));
-        soup_message_set_request_body_from_bytes(msg, ct, request_body);
-        g_bytes_unref(request_body);
-    }
+    apply_request_body(msg, method, params);
 
     /* Apply auth headers */
     apply_auth_headers(msg, params);
@@ -549,6 +684,9 @@ struct _NetworkJob
     gchar       *method;
     gchar       *url;
     GVariant    *params;
+    NetworkHold *hold;               /* of the answer budget */
+    guint        max_redirects;
+    guint        max_response_bytes;
 };
 
 static void
@@ -560,6 +698,7 @@ network_job_free(gpointer data)
     g_free(job->method);
     g_free(job->url);
     g_variant_unref(job->params);
+    network_hold_unref(job->hold);
     g_free(job);
 }
 
@@ -569,8 +708,14 @@ network_job_work(gpointer       data,
                  GError       **error)
 {
     NetworkJob *job = data;
+    GVariant   *answer;
 
-    return job->work(job, cancellable, error);
+    answer = job->work(job, cancellable, error);
+    /* Put together here, on this thread, so that the engine's has nothing
+     * left to do with the text but to take the variant. */
+    if (answer != NULL)
+        (void)g_variant_get_data(answer);
+    return answer;
 }
 
 /*
@@ -589,7 +734,9 @@ network_run(PodNetworkModule *self,
     g_autoptr(GError)  error  = NULL;
     GVariant          *answer = NULL;
     NetworkJob        *job;
+    NetworkHold       *hold;
     guint              timeout;
+    gboolean           answered;
 
     timeout = get_uint_param(params, "timeout", 0);
 
@@ -599,12 +746,19 @@ network_run(PodNetworkModule *self,
     job->method  = g_strdup(method);
     job->url     = g_strdup(url);
     job->params  = g_variant_ref(params);
+    job->max_redirects      = self->max_redirects;
+    job->max_response_bytes = self->max_response_bytes;
+    hold      = network_hold_new();
+    job->hold = network_hold_ref(hold);
 
     limit_seconds = MAX(limit_seconds, MAX(timeout, self->timeout_seconds));
     limit_seconds = MIN(limit_seconds, G_MAXUINT / 1000);
 
-    if (pod_pending_run(limit_seconds * 1000, network_job_work, job,
-                        network_job_free, &answer, &error))
+    answered = pod_pending_run(limit_seconds * 1000, network_job_work, job,
+                               network_job_free, &answer, &error);
+    /* The answer is the engine's from here on, or there is none. */
+    network_hold_unref(hold);
+    if (answered)
         return answer;
 
     /* Given up by the engine: nothing is wrong with the server. */
@@ -631,30 +785,307 @@ network_job_message(NetworkJob   *job,
 }
 
 /*
- * Sends @msg and returns its answer's body, which is the caller's to read.
- * One that is let go of before its end closes the connection.
+ * user:pass@ of the URL, sent as Basic with this message and no other.
+ *
+ * libsoup would leave that to the session's SoupAuthManager, which waits
+ * for a 401, reads all of it without a limit, and keeps the password for
+ * whatever is next sent to that server, by any rule.
+ */
+static void
+network_set_url_credentials(SoupMessage *msg)
+{
+    GUri               *uri     = soup_message_get_uri(msg);
+    SoupMessageHeaders *headers = soup_message_get_request_headers(msg);
+    const gchar        *user    = g_uri_get_user(uri);
+    const gchar        *password;
+    g_autoptr(GUri)     bare    = NULL;
+
+    if (user == NULL)
+        return;
+
+    password = g_uri_get_password(uri);
+    /* What the rule says under auth_type or headers counts. */
+    if (soup_message_headers_get_one(headers, "Authorization") == NULL)
+    {
+        g_autofree gchar *pair  = NULL;
+        g_autofree gchar *value = NULL;
+
+        pair  = g_strdup_printf("%s:%s", user,
+                                password != NULL ? password : "");
+        value = build_auth_header_value("basic", pair);
+        soup_message_headers_replace(headers, "Authorization", value);
+    }
+
+    bare = soup_uri_copy(uri, SOUP_URI_USER, NULL, SOUP_URI_PASSWORD, NULL,
+                         SOUP_URI_NONE);
+    soup_message_set_uri(msg, bare);
+}
+
+/*
+ * A 421 is read whole by libsoup, to send the request again, and nothing
+ * on the message says otherwise. Cancelled as soon as the headers are in,
+ * it reads none of it.
+ */
+static void
+network_got_headers_cb(SoupMessage *msg,
+                       gpointer     data)
+{
+    if (soup_message_get_status(msg) == SOUP_STATUS_MISDIRECTED_REQUEST)
+        g_cancellable_cancel(data);
+}
+
+static void
+network_cancelled_cb(GCancellable *cancellable,
+                     gpointer      data)
+{
+    (void)cancellable;
+
+    g_cancellable_cancel(data);
+}
+
+/*
+ * Sends @msg, once, and returns its answer's body unread.
+ *
+ * soup_session_send() reads all of an answer before it returns wherever it
+ * thinks it may have to send the message again: a redirect it follows, a
+ * 401 or 407 while there is an auth manager that the message does not turn
+ * off, and any 421. None of the three is let happen. The auth manager has
+ * to stay in the session for that: without one libsoup still expects to
+ * send a 401 again.
+ */
+static GInputStream *
+network_send_once(NetworkJob    *job,
+                  SoupMessage   *msg,
+                  GCancellable  *cancellable,
+                  GError       **error)
+{
+    g_autoptr(GCancellable) own    = g_cancellable_new();
+    g_autoptr(GInputStream) stream = NULL;
+    GError                 *failed = NULL;
+    gulong                  heard;
+    gulong                  linked = 0;
+
+    soup_message_disable_feature(msg, SOUP_TYPE_AUTH_MANAGER);
+    network_set_url_credentials(msg);
+
+    heard = g_signal_connect(msg, "got-headers",
+                             G_CALLBACK(network_got_headers_cb), own);
+    if (cancellable != NULL)
+        linked = g_cancellable_connect(cancellable,
+                                       G_CALLBACK(network_cancelled_cb),
+                                       own, NULL);
+
+    stream = soup_session_send(job->session, msg, own, &failed);
+
+    if (linked != 0)
+        g_cancellable_disconnect(cancellable, linked);
+    g_signal_handler_disconnect(msg, heard);
+
+    if (soup_message_get_status(msg) == SOUP_STATUS_MISDIRECTED_REQUEST &&
+        !g_cancellable_is_cancelled(cancellable))
+    {
+        g_clear_error(&failed);
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                            "answered 421 Misdirected Request");
+        return NULL;
+    }
+    if (stream == NULL)
+    {
+        g_propagate_error(error, failed);
+        return NULL;
+    }
+    return (GInputStream *)g_steal_pointer(&stream);
+}
+
+/*
+ * The method a redirect of @status is followed with, or NULL if it is not
+ * followed and the 3xx is the answer. These are libsoup's own rules, which
+ * this module had until it followed redirects itself.
+ */
+static const gchar *
+network_redirect_method(guint        status,
+                        const gchar *method,
+                        gboolean    *drop_body)
+{
+    gboolean safe;
+
+    *drop_body = FALSE;
+
+    safe = g_strcmp0(method, SOUP_METHOD_GET) == 0 ||
+           g_strcmp0(method, SOUP_METHOD_HEAD) == 0 ||
+           g_strcmp0(method, SOUP_METHOD_OPTIONS) == 0 ||
+           g_strcmp0(method, "PROPFIND") == 0 ||
+           g_strcmp0(method, "TRACE") == 0;
+
+    if (status == SOUP_STATUS_SEE_OTHER ||
+        (status == SOUP_STATUS_FOUND && !safe) ||
+        (status == SOUP_STATUS_MOVED_PERMANENTLY &&
+         g_strcmp0(method, SOUP_METHOD_POST) == 0))
+    {
+        *drop_body = TRUE;
+        return g_strcmp0(method, SOUP_METHOD_HEAD) == 0 ? method
+                                                        : SOUP_METHOD_GET;
+    }
+
+    if (safe &&
+        (status == SOUP_STATUS_MOVED_PERMANENTLY ||
+         status == SOUP_STATUS_FOUND ||
+         status == SOUP_STATUS_TEMPORARY_REDIRECT ||
+         status == SOUP_STATUS_PERMANENT_REDIRECT))
+        return method;
+
+    return NULL;
+}
+
+/*
+ * The message that follows @msg's redirect to @location: @method, the same
+ * headers, and the body again unless @drop_body.
+ */
+static SoupMessage *
+network_redirect_message(NetworkJob   *job,
+                         SoupMessage  *msg,
+                         const gchar  *method,
+                         const gchar  *location,
+                         gboolean      drop_body,
+                         GError      **error)
+{
+    g_autoptr(GUri)         target = NULL;
+    g_autofree gchar       *url = NULL;
+    SoupMessage            *next;
+    SoupMessageHeaders     *headers;
+    SoupMessageHeadersIter  iter;
+    const gchar            *name;
+    const gchar            *value;
+
+    target = g_uri_parse_relative(soup_message_get_uri(msg), location,
+                                  G_URI_FLAGS_HAS_PASSWORD |
+                                  G_URI_FLAGS_ENCODED_PATH |
+                                  G_URI_FLAGS_ENCODED_QUERY |
+                                  G_URI_FLAGS_ENCODED_FRAGMENT |
+                                  G_URI_FLAGS_SCHEME_NORMALIZE, NULL);
+    if (target == NULL || g_uri_get_host(target) == NULL ||
+        g_uri_get_host(target)[0] == '\0' ||
+        (g_strcmp0(g_uri_get_scheme(target), "http") != 0 &&
+         g_strcmp0(g_uri_get_scheme(target), "https") != 0))
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "redirected to what is not an http or https URL");
+        return NULL;
+    }
+
+    /* A password that a server puts in a Location is not the rule's. */
+    if (g_uri_get_user(target) != NULL)
+    {
+        GUri *bare = soup_uri_copy(target, SOUP_URI_USER, NULL,
+                                   SOUP_URI_PASSWORD, NULL, SOUP_URI_NONE);
+
+        g_uri_unref(target);
+        target = bare;
+    }
+
+    /*
+     * CARRIES_CREDENTIALS whatever the request holds: it is what sets
+     * NO_REDIRECT, and every hop is ours to follow.
+     */
+    url = g_uri_to_string(target);
+    next = pod_http_message_new(method, url, POD_HTTP_CARRIES_CREDENTIALS);
+    if (next == NULL)
+    {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "redirected to what is not an http or https URL");
+        return NULL;
+    }
+
+    headers = soup_message_get_request_headers(next);
+    soup_message_headers_iter_init(&iter,
+                                   soup_message_get_request_headers(msg));
+    while (soup_message_headers_iter_next(&iter, &name, &value))
+    {
+        /* Of the old address, or of a body that is set again if at all. */
+        if (g_ascii_strcasecmp(name, "Host") == 0 ||
+            g_ascii_strcasecmp(name, "Content-Type") == 0 ||
+            g_ascii_strcasecmp(name, "Content-Length") == 0 ||
+            g_ascii_strcasecmp(name, "Transfer-Encoding") == 0 ||
+            g_ascii_strcasecmp(name, "Expect") == 0 ||
+            g_ascii_strcasecmp(name, "Connection") == 0)
+            continue;
+        soup_message_headers_replace(headers, name, value);
+    }
+
+    if (!drop_body)
+        apply_request_body(next, method, job->params);
+    return next;
+}
+
+/*
+ * Sends *@message and returns its answer's body, which is the caller's to
+ * read. One that is let go of before its end closes the connection.
+ *
+ * Redirects are followed here and not by libsoup, which would read each of
+ * their bodies whole: they are dropped unread. *@message is then the last
+ * message that was sent.
  */
 static GInputStream *
 network_job_open(NetworkJob    *job,
-                 SoupMessage   *msg,
+                 SoupMessage  **message,
                  GCancellable  *cancellable,
                  GError       **error)
 {
-    g_autoptr(GInputStream) stream = NULL;
-    gboolean                follow;
+    gboolean follow;
+    gboolean credentialed;
+    guint    hops;
 
     /* A credentialed request refuses a redirect there; one that is not to
      * follow any asks for the 3xx itself. */
-    follow = get_bool_param(job->params, "follow_redirects", TRUE);
-    if (!follow)
-        soup_message_add_flags(msg, SOUP_MESSAGE_NO_REDIRECT);
+    follow       = get_bool_param(job->params, "follow_redirects", TRUE);
+    credentialed = (soup_message_get_flags(*message) &
+                    SOUP_MESSAGE_NO_REDIRECT) != 0;
+    soup_message_add_flags(*message, SOUP_MESSAGE_NO_REDIRECT);
 
-    stream = soup_session_send(job->session, msg, cancellable, error);
-    if (stream == NULL)
-        return NULL;
-    if (follow && !pod_http_check_redirect(msg, error))
-        return NULL;
-    return (GInputStream *)g_steal_pointer(&stream);
+    for (hops = 0;; hops++)
+    {
+        g_autoptr(GInputStream)  stream = NULL;
+        const gchar             *location;
+        const gchar             *method;
+        SoupMessage             *next;
+        gboolean                 drop_body;
+
+        stream = network_send_once(job, *message, cancellable, error);
+        if (stream == NULL)
+            return NULL;
+        if (!follow)
+            return (GInputStream *)g_steal_pointer(&stream);
+        if (credentialed)
+        {
+            if (!pod_http_check_redirect(*message, error))
+                return NULL;
+            return (GInputStream *)g_steal_pointer(&stream);
+        }
+
+        method = network_redirect_method(soup_message_get_status(*message),
+                                         soup_message_get_method(*message),
+                                         &drop_body);
+        location = soup_message_headers_get_one(
+            soup_message_get_response_headers(*message), "Location");
+        if (method == NULL || location == NULL || location[0] == '\0')
+            return (GInputStream *)g_steal_pointer(&stream);
+
+        if (hops >= job->max_redirects)
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                        "redirected more than %u times (max_redirects)",
+                        job->max_redirects);
+            return NULL;
+        }
+
+        next = network_redirect_message(job, *message, method, location,
+                                        drop_body, error);
+        if (next == NULL)
+            return NULL;
+        g_clear_object(&stream);
+        g_object_unref(*message);
+        *message = next;
+    }
 }
 
 /*
@@ -685,30 +1116,55 @@ network_answer_whole(SoupMessage  *msg,
     return TRUE;
 }
 
+#define NETWORK_READ_CHUNK (64 * 1024)
+
 /*
- * Sends @msg and reads its answer, which may have @max_bytes after
- * decompression. A longer one is an error and not a short answer.
+ * Sends *@message and reads its answer, which may have @max_bytes after
+ * decompression. A longer one is an error and not a short answer. What is
+ * read counts against the budget of all answers.
  */
 static GBytes *
 network_job_send(NetworkJob    *job,
-                 SoupMessage   *msg,
+                 SoupMessage  **message,
                  gsize          max_bytes,
                  GCancellable  *cancellable,
                  GError       **error)
 {
     g_autoptr(GInputStream) stream = NULL;
-    g_autoptr(GBytes)       body   = NULL;
+    g_autoptr(GByteArray)   body   = NULL;
 
-    stream = network_job_open(job, msg, cancellable, error);
+    stream = network_job_open(job, message, cancellable, error);
     if (stream == NULL)
         return NULL;
 
-    body = pod_http_read_bounded(stream, max_bytes, NULL, cancellable, error);
-    if (body == NULL)
+    body = g_byte_array_new();
+    for (;;)
+    {
+        g_autoptr(GBytes) chunk  = NULL;
+        gconstpointer     data;
+        gsize             length = 0;
+
+        chunk = g_input_stream_read_bytes(stream, NETWORK_READ_CHUNK,
+                                          cancellable, error);
+        if (chunk == NULL)
+            return NULL;
+        data = g_bytes_get_data(chunk, &length);
+        if (length == 0)
+            break;
+        if (length > max_bytes - body->len)
+        {
+            network_set_too_large(error, "the answer is",
+                                  job->max_response_bytes);
+            return NULL;
+        }
+        if (!network_hold_take(job->hold, length, error))
+            return NULL;
+        g_byte_array_append(body, data, (guint)length);
+    }
+
+    if (!network_answer_whole(*message, body->len, error))
         return NULL;
-    if (!network_answer_whole(msg, g_bytes_get_size(body), error))
-        return NULL;
-    return (GBytes *)g_steal_pointer(&body);
+    return g_byte_array_free_to_bytes((GByteArray *)g_steal_pointer(&body));
 }
 
 /* The simple HTTP method handlers. */
@@ -719,6 +1175,7 @@ http_request_work(NetworkJob    *job,
 {
     g_autoptr(SoupMessage) msg  = NULL;
     g_autoptr(GBytes)      body = NULL;
+    gchar                 *text;
 
     msg = network_job_message(job, job->method, job->url, error);
     if (msg == NULL)
@@ -732,13 +1189,19 @@ http_request_work(NetworkJob    *job,
      * redirect it is answered with becomes an error naming where it
      * pointed.
      */
-    body = network_job_send(job, msg, POD_OUTPUT_MAX, cancellable, error);
+    body = network_job_send(job, &msg, job->max_response_bytes, cancellable,
+                            error);
     if (body == NULL)
+        return NULL;
+    text = network_answer_text(body, job->max_response_bytes,
+                               "the answer is", job->max_response_bytes,
+                               job->hold, error);
+    if (text == NULL)
         return NULL;
 
     g_debug("Network: %s %s -> %u", job->method, job->url,
             soup_message_get_status(msg));
-    return build_http_response(msg, body);
+    return build_http_response(msg, text);
 }
 
 static gboolean
@@ -896,7 +1359,7 @@ download_work(NetworkJob    *job,
     if (msg == NULL)
         return NULL;
 
-    stream = network_job_open(job, msg, cancellable, error);
+    stream = network_job_open(job, &msg, cancellable, error);
     if (stream == NULL)
         return NULL;
 
@@ -954,6 +1417,80 @@ handle_download(PodNetworkModule  *self,
 /* Handler: upload                                                    */
 /* ------------------------------------------------------------------ */
 
+#define NETWORK_UPLOAD_MAX ((gsize)64 * 1024 * 1024)
+
+/*
+ * The contents of the file at @path, which has to be a regular file of no
+ * more than NETWORK_UPLOAD_MAX bytes. It is opened without waiting, since
+ * opening a FIFO that nobody writes to would wait for good.
+ */
+static GBytes *
+upload_read_file(const gchar  *path,
+                 GCancellable *cancellable,
+                 GError      **error)
+{
+    g_autoptr(GByteArray) data = NULL;
+    struct stat           there;
+    guint8                chunk[NETWORK_DOWNLOAD_CHUNK];
+    gint                  fd;
+
+    fd = g_open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY, 0);
+    if (fd < 0)
+    {
+        download_set_errno(error, "open", path);
+        return NULL;
+    }
+    if (fstat(fd, &there) != 0)
+    {
+        download_set_errno(error, "look at", path);
+        goto fail;
+    }
+    if (!S_ISREG(there.st_mode))
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_REGULAR_FILE,
+                    "'%s' is not a regular file, and only one is uploaded",
+                    path);
+        goto fail;
+    }
+
+    data = g_byte_array_new();
+    for (;;)
+    {
+        gssize got;
+
+        if (there.st_size > (off_t)NETWORK_UPLOAD_MAX ||
+            data->len > NETWORK_UPLOAD_MAX)
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
+                        "'%s' is larger than the %" G_GSIZE_FORMAT
+                        " bytes that can be uploaded", path,
+                        NETWORK_UPLOAD_MAX);
+            goto fail;
+        }
+        if (g_cancellable_set_error_if_cancelled(cancellable, error))
+            goto fail;
+
+        got = read(fd, chunk, sizeof(chunk));
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got < 0)
+        {
+            download_set_errno(error, "read", path);
+            goto fail;
+        }
+        if (got == 0)
+            break;
+        g_byte_array_append(data, chunk, (guint)got);
+    }
+
+    g_close(fd, NULL);
+    return g_byte_array_free_to_bytes((GByteArray *)g_steal_pointer(&data));
+
+fail:
+    g_close(fd, NULL);
+    return NULL;
+}
+
 static GVariant *
 upload_work(NetworkJob    *job,
             GCancellable  *cancellable,
@@ -966,17 +1503,16 @@ upload_work(NetworkJob    *job,
     g_autoptr(GBytes)         file      = NULL;
     g_autoptr(GBytes)         body      = NULL;
     g_autofree gchar         *basename  = NULL;
-    gchar                    *data      = NULL;
-    gsize                     length    = 0;
+    gchar                    *text;
 
     file_path  = get_string_param(job->params, "file_path");
     field_name = get_string_param(job->params, "field_name");
     if (field_name == NULL || field_name[0] == '\0')
         field_name = "file";
 
-    if (!g_file_get_contents(file_path, &data, &length, error))
+    file = upload_read_file(file_path, cancellable, error);
+    if (file == NULL)
         return NULL;
-    file = g_bytes_new_take(data, length);
 
     /* Build multipart/form-data */
     multipart = soup_multipart_new("multipart/form-data");
@@ -997,13 +1533,19 @@ upload_work(NetworkJob    *job,
     }
     apply_auth_headers(msg, job->params);
 
-    body = network_job_send(job, msg, POD_OUTPUT_MAX, cancellable, error);
+    body = network_job_send(job, &msg, job->max_response_bytes, cancellable,
+                            error);
     if (body == NULL)
+        return NULL;
+    text = network_answer_text(body, job->max_response_bytes,
+                               "the answer is", job->max_response_bytes,
+                               job->hold, error);
+    if (text == NULL)
         return NULL;
 
     g_debug("Network: UPLOAD %s -> %u", job->url,
             soup_message_get_status(msg));
-    return build_http_response(msg, body);
+    return build_http_response(msg, text);
 }
 
 static gboolean
@@ -1075,7 +1617,8 @@ oauth2_refresh_work(NetworkJob    *job,
     soup_message_set_request_body_from_bytes(
         msg, "application/x-www-form-urlencoded", request);
 
-    answer = network_job_send(job, msg, POD_OUTPUT_MAX, cancellable, error);
+    answer = network_job_send(job, &msg, job->max_response_bytes,
+                              cancellable, error);
     if (answer == NULL)
         return NULL;
 
@@ -1267,65 +1810,82 @@ url_with_param(const gchar *url,
                            strchr(url, '?') != NULL ? "&" : "?", name, value);
 }
 
-/* How many items there are in @body, if that is a JSON array. */
-static guint
-count_json_items(const gchar *body)
+/*
+ * Where the page after the one that @msg was answered with is: @next is
+ * NULL if there is none. @offset is that of this page, and is then the next
+ * one's.
+ *
+ * FALSE if @body cannot tell: "there is no next page" is the only good end,
+ * and a page that cannot be read does not say it.
+ */
+static gboolean
+paginate_next_url(NetworkJob   *job,
+                  SoupMessage  *msg,
+                  const gchar  *body,
+                  guint        *offset,
+                  gchar       **next,
+                  GError      **error)
 {
-    g_autoptr(JsonParser) parser = network_json_parse(body);
+    const gchar          *strategy = get_string_param(job->params, "strategy");
+    const gchar          *name     = get_string_param(job->params,
+                                                      "cursor_param");
+    g_autoptr(JsonParser) parser   = NULL;
     JsonNode             *root;
 
-    if (parser == NULL)
-        return 0;
-    root = json_parser_get_root(parser);
-    return root != NULL && JSON_NODE_HOLDS_ARRAY(root)
-           ? json_array_get_length(json_node_get_array(root)) : 0;
-}
-
-/* Where the page after the one that @msg was answered with is, if there is
- * one. @offset is that of this page, and is then the next one's. */
-static gchar *
-paginate_next_url(NetworkJob  *job,
-                  SoupMessage *msg,
-                  const gchar *body,
-                  guint       *offset)
-{
-    const gchar *strategy = get_string_param(job->params, "strategy");
-    const gchar *name     = get_string_param(job->params, "cursor_param");
-
+    *next = NULL;
     if (g_strcmp0(strategy, "link_header") == 0)
-        return extract_link_header_next(msg);
+    {
+        *next = extract_link_header_next(msg);
+        return TRUE;
+    }
+
+    parser = network_json_parse(body);
+    root   = parser != NULL ? json_parser_get_root(parser) : NULL;
 
     if (g_strcmp0(strategy, "cursor") == 0)
     {
         g_autofree gchar *cursor = NULL;
 
+        if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+        {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                                "a page is not a JSON object");
+            return FALSE;
+        }
         cursor = extract_json_cursor(
             body, get_string_param(job->params, "cursor_path"));
         if (cursor != NULL && cursor[0] != '\0')
-            return url_with_param(job->url, name != NULL ? name : "cursor",
-                                  cursor);
+            *next = url_with_param(job->url,
+                                   name != NULL ? name : "cursor", cursor);
     }
-    else if (g_strcmp0(strategy, "offset") == 0)
+    else
     {
         /* Simple offset-based: increment by response item count */
-        guint             items = count_json_items(body);
+        guint             items;
         g_autofree gchar *value = NULL;
 
+        if (root == NULL || !JSON_NODE_HOLDS_ARRAY(root))
+        {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                                "a page is not a JSON array");
+            return FALSE;
+        }
+        items = json_array_get_length(json_node_get_array(root));
         if (items > 0)
         {
             *offset += items;
             value = g_strdup_printf("%u", *offset);
-            return url_with_param(job->url, name != NULL ? name : "offset",
-                                  value);
+            *next = url_with_param(job->url,
+                                   name != NULL ? name : "offset", value);
         }
     }
-    return NULL;
+    return TRUE;
 }
 
 /*
- * A page that cannot be had ends it; the ones before it are the answer. Not
- * so when the pages are too much together: that is a failure, since a rule
- * would decide on some of them.
+ * All the pages, or a failure: a rule would decide on some of them as if
+ * they were all. The two good ends are a page with no next one, and
+ * max_pages, which the result says with "complete".
  */
 static GVariant *
 paginate_work(NetworkJob    *job,
@@ -1334,12 +1894,23 @@ paginate_work(NetworkJob    *job,
 {
     guint             max_pages = get_uint_param(job->params, "max_pages",
                                                  10);
+    const gchar      *strategy  = get_string_param(job->params, "strategy");
     g_autofree gchar *current_url = g_strdup(job->url);
+    const gchar      *together = "the pages together are";
     guint             offset = 0;
     guint             page;
-    gsize             room = POD_OUTPUT_MAX;
+    gsize             used = 0;
     GVariantBuilder   pages;
     GVariantBuilder   builder;
+
+    if (g_strcmp0(strategy, "link_header") != 0 &&
+        g_strcmp0(strategy, "cursor") != 0 &&
+        g_strcmp0(strategy, "offset") != 0)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "unknown strategy '%s'", strategy);
+        return NULL;
+    }
 
     g_variant_builder_init(&pages, G_VARIANT_TYPE("as"));
 
@@ -1347,48 +1918,61 @@ paginate_work(NetworkJob    *job,
     {
         g_autoptr(SoupMessage) msg    = NULL;
         g_autoptr(GBytes)      answer = NULL;
-        g_autoptr(GError)      failed = NULL;
-        g_autofree gchar      *body   = NULL;
+        GError                *failed = NULL;
+        gchar                 *body   = NULL;
+        gchar                 *next   = NULL;
+        guint                  status;
 
         msg = network_job_message(job, SOUP_METHOD_GET, current_url, &failed);
         if (msg != NULL)
-            answer = network_job_send(job, msg, room, cancellable, &failed);
-        if (g_cancellable_set_error_if_cancelled(cancellable, error))
+            answer = network_job_send(job, &msg,
+                                      job->max_response_bytes - used,
+                                      cancellable, &failed);
+        if (answer != NULL)
         {
+            status = soup_message_get_status(msg);
+            if (!SOUP_STATUS_IS_SUCCESSFUL(status))
+                g_set_error(&failed, G_IO_ERROR, G_IO_ERROR_FAILED,
+                            "answered %u", status);
+            else
+                body = network_answer_text(answer,
+                                           job->max_response_bytes - used,
+                                           together, job->max_response_bytes,
+                                           job->hold, &failed);
+        }
+        if (body != NULL)
+        {
+            used += strlen(body);
+            if (!paginate_next_url(job, msg, body, &offset, &next, &failed))
+                g_clear_pointer(&body, g_free);
+        }
+        if (body == NULL)
+        {
+            /* The limit is on all of them, not on the page it ran out on. */
+            if (g_error_matches(failed, G_IO_ERROR,
+                                G_IO_ERROR_MESSAGE_TOO_LARGE))
+            {
+                g_clear_error(&failed);
+                network_set_too_large(&failed, together,
+                                      job->max_response_bytes);
+            }
+            g_propagate_prefixed_error(error, failed, "page %u: ", page);
             g_variant_builder_clear(&pages);
             return NULL;
-        }
-        if (g_error_matches(failed, G_IO_ERROR,
-                            G_IO_ERROR_MESSAGE_TOO_LARGE))
-        {
-            g_set_error(error, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
-                        "the pages together are larger than the %d bytes "
-                        "allowed", POD_OUTPUT_MAX);
-            g_variant_builder_clear(&pages);
-            return NULL;
-        }
-        if (answer == NULL)
-        {
-            g_warning("Network: paginate page %u failed - %s", page,
-                      failed->message);
-            break;
         }
 
-        room -= g_bytes_get_size(answer);
-        body = g_bytes_get_size(answer) > 0
-               ? g_strndup(g_bytes_get_data(answer, NULL),
-                           g_bytes_get_size(answer))
-               : g_strdup("");
         g_variant_builder_add(&pages, "@s",
-                              pod_variant_new_string_lossy(body));
+                              g_variant_new_take_string(body));
 
         g_free(current_url);
-        current_url = paginate_next_url(job, msg, body, &offset);
+        current_url = next;
     }
 
     g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&builder, "{sv}", "pages",
                           g_variant_builder_end(&pages));
+    g_variant_builder_add(&builder, "{sv}", "complete",
+                          g_variant_new_boolean(current_url == NULL));
     return g_variant_builder_end(&builder);
 }
 
@@ -1763,7 +2347,8 @@ pod_network_module_get_config_example(PodModule *module)
         "    enabled: true\n"
         "    timeout_seconds: 30\n"
         "    default_user_agent: \"Podomation/1.0\"\n"
-        "    max_redirects: 5\n";
+        "    max_redirects: 5\n"
+        "    max_response_bytes: 2097152\n";
 }
 
 static const gchar *
@@ -1777,6 +2362,8 @@ pod_network_module_get_help(PodModule *module)
         "    timeout_seconds: 30        # default HTTP request timeout\n"
         "    default_user_agent: \"Podomation/1.0\"  # User-Agent header\n"
         "    max_redirects: 5           # maximum redirect hops\n"
+        "    max_response_bytes: 2097152  # largest answer taken, 1 KiB\n"
+        "                                 # to 64 MiB; download has none\n"
         "\n"
         "HANDLERS\n"
         "  http_get       Perform an HTTP GET request\n"
@@ -1810,6 +2397,9 @@ pod_network_module_get_help(PodModule *module)
         "  fails naming the address to configure instead.  oauth2_refresh is\n"
         "  always such a request.  follow_redirects: false still returns the\n"
         "  3xx itself (status_code and Location) without following it.\n"
+        "  Others are followed at most max_redirects times, to http and\n"
+        "  https only.  user:pass@ in a URL is sent as Basic with that\n"
+        "  request, without waiting to be asked.\n"
         "\n"
         "RETURNS (HTTP method handlers)\n"
         "  {status_code (uint32), message_body (string),\n"
@@ -1860,7 +2450,9 @@ pod_network_module_get_help(PodModule *module)
         "  - PUT/PATCH/DELETE body defaults to application/json.\n"
         "  - The session is lazily created and reused across requests.\n"
         "  - Basic auth value should be 'user:password' format.\n"
-        "  - Pagination strategies: link_header, cursor, offset.\n";
+        "  - Pagination strategies: link_header, cursor, offset.  paginate\n"
+        "    fails if any page does; complete is false if max_pages ended it.\n"
+        "  - upload takes regular files of at most 64 MiB.\n";
 }
 
 static gboolean
@@ -1884,6 +2476,10 @@ pod_network_module_configure(PodModule *module,
     PodConfig        *cfg;
     PodNetworkConfig *net_config;
 
+    /* A setting of this module's own, which the configuration sets after
+     * this if it says anything; one that no longer does has the default. */
+    self->max_response_bytes = POD_HTTP_BODY_DEFAULT;
+
     if (config == NULL)
         return;
 
@@ -1894,7 +2490,8 @@ pod_network_module_configure(PodModule *module,
     g_free(self->default_user_agent);
     self->default_user_agent = g_strdup(net_config->default_user_agent);
 
-    self->max_redirects = net_config->max_redirects;
+    /* libsoup's own limit is the most. */
+    self->max_redirects = MIN(net_config->max_redirects, 20u);
 
     /* Re-create session if already initialised so new config applies */
     if (self->session != NULL)
@@ -1929,6 +2526,34 @@ pod_network_module_finalize(GObject *object)
 }
 
 static void
+pod_network_module_get_property(GObject    *object,
+                                guint       property_id,
+                                GValue     *value,
+                                GParamSpec *pspec)
+{
+    PodNetworkModule *self = POD_NETWORK_MODULE(object);
+
+    if (property_id == NETWORK_PROP_MAX_RESPONSE_BYTES)
+        g_value_set_uint(value, self->max_response_bytes);
+    else
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, property_id, pspec);
+}
+
+static void
+pod_network_module_set_property(GObject      *object,
+                                guint         property_id,
+                                const GValue *value,
+                                GParamSpec   *pspec)
+{
+    PodNetworkModule *self = POD_NETWORK_MODULE(object);
+
+    if (property_id == NETWORK_PROP_MAX_RESPONSE_BYTES)
+        self->max_response_bytes = g_value_get_uint(value);
+    else
+        G_OBJECT_WARN_INVALID_PROPERTY_ID(object, property_id, pspec);
+}
+
+static void
 pod_network_module_class_init(PodNetworkModuleClass *klass)
 {
     GObjectClass   *object_class = G_OBJECT_CLASS(klass);
@@ -1936,6 +2561,15 @@ pod_network_module_class_init(PodNetworkModuleClass *klass)
 
     object_class->dispose  = pod_network_module_dispose;
     object_class->finalize = pod_network_module_finalize;
+    object_class->get_property = pod_network_module_get_property;
+    object_class->set_property = pod_network_module_set_property;
+
+    network_properties[NETWORK_PROP_MAX_RESPONSE_BYTES] = g_param_spec_uint(
+        "max-response-bytes", "Maximum Response Bytes",
+        "The largest answer that becomes the result of a rule",
+        POD_HTTP_BODY_MIN, POD_HTTP_BODY_MAX, POD_HTTP_BODY_DEFAULT,
+        G_PARAM_READWRITE | G_PARAM_CONSTRUCT | G_PARAM_STATIC_STRINGS);
+    g_object_class_install_properties(object_class, NETWORK_N_PROPS, network_properties);
 
     module_class->get_name           = pod_network_module_get_name;
     module_class->get_description    = pod_network_module_get_description;

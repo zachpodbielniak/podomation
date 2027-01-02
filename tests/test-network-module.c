@@ -1808,10 +1808,18 @@ body_length(GVariant *result)
     return strlen(body);
 }
 
+/* The limit at the 16 MiB these tests are written for. */
+static PodNetworkModule *
+limit_module(void)
+{
+    return g_object_new(POD_TYPE_NETWORK_MODULE,
+                        "max-response-bytes", (guint)POD_OUTPUT_MAX, NULL);
+}
+
 static void
 test_limit_exact(void)
 {
-    PodNetworkModule    *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    PodNetworkModule    *m = limit_module();
     Big                 *big = big_start();
     g_autofree gchar    *exact = g_strdup_printf("/size/%d", POD_OUTPUT_MAX);
     g_autofree gchar    *more = g_strdup_printf("/size/%d",
@@ -1830,15 +1838,24 @@ test_limit_exact(void)
 static void
 test_limit_upload_oauth2(void)
 {
-    PodNetworkModule *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    PodNetworkModule *m = limit_module();
     Big              *big = big_start();
     g_autofree gchar *more = g_strdup_printf("/size/%d", POD_OUTPUT_MAX + 1);
     g_autofree gchar *token = g_strdup_printf("http://127.0.0.1:%u%s",
                                               big->port, more);
 
-    big_handle(m, "upload",
-               big_params(big, more, "file_path", "/dev/null", NULL),
-               TOO_LARGE);
+    {
+        g_autofree gchar *file = NULL;
+        gint              fd;
+
+        fd = g_file_open_tmp("pod-net-XXXXXX", &file, NULL);
+        g_assert_cmpint(fd, >=, 0);
+        g_close(fd, NULL);
+        big_handle(m, "upload",
+                   big_params(big, more, "file_path", file, NULL),
+                   TOO_LARGE);
+        g_unlink(file);
+    }
     big_handle(m, "oauth2_refresh",
                big_params(big, more, "token_url", token, "client_id", "i",
                           "client_secret", "s", "refresh_token", "r", NULL),
@@ -1852,7 +1869,7 @@ test_limit_upload_oauth2(void)
 static void
 test_limit_endless(void)
 {
-    PodNetworkModule *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    PodNetworkModule *m = limit_module();
     Big              *big = big_start();
     gint64            began = g_get_monotonic_time();
 
@@ -1938,7 +1955,7 @@ test_limit_helpers_close(void)
 static void
 test_limit_paginate(void)
 {
-    PodNetworkModule    *m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    PodNetworkModule    *m = limit_module();
     Big                 *big = big_start();
     g_autoptr(GVariant)  few = NULL;
     g_autoptr(GVariant)  full = NULL;
@@ -2028,7 +2045,7 @@ test_limit_gzip(void)
     if (!in_own_process())
         return;
 
-    m = g_object_new(POD_TYPE_NETWORK_MODULE, NULL);
+    m = limit_module();
     big = big_start();
     g_assert_cmpuint(g_bytes_get_size(big->bomb), <, MIB);
     before = peak_rss(TRUE);
@@ -2209,6 +2226,7 @@ test_download_cancelled(void)
 
     g_assert_true(g_file_set_contents(path, "old", -1, NULL));
     job->session = network_session_for(m, 0);
+    job->hold = network_hold_new();
     job->url = g_strdup_printf("http://127.0.0.1:%u/hold/200000", big->port);
     job->params = big_params(big, "/", "output_path", path, NULL);
 

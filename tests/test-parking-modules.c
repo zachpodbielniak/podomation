@@ -935,7 +935,7 @@ test_own_timeout(void)
 	slow = g_strdup_printf("{'url': <'http://127.0.0.1:%u/"
 	                       "do-answer-1600-x'>}", b.endpoint->port);
 	pages = g_strdup_printf("{'url': <'http://127.0.0.1:%u/do-answer-100-x'>,"
-	                        " 'strategy': <'offset'>}", b.endpoint->port);
+	                        " 'strategy': <'link_header'>}", b.endpoint->port);
 	began = g_get_monotonic_time();
 	bench_ask(&b, "http_get", quick);
 	bench_ask(&b, "http_get", slow);

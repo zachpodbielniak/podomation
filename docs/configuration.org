@@ -158,6 +158,8 @@ modules:
   network:
     enabled: true
     timeout_seconds: 30         # Default request timeout
+    max_redirects: 5            # Redirects followed, at most 20
+    max_response_bytes: 2097152 # Largest answer a rule is given, 1 KiB to 64 MiB
 
   # --- MQTT ---
   mq_mqtt:
@@ -474,6 +476,8 @@ Both read each connection on a thread of their own, bounded (64 KiB a request li
 | =modules.email.smtp_protocol=        | =starttls=                   |
 | =modules.network.enabled=            | =true=                       |
 | =modules.network.timeout_seconds=    | =30=                         |
+| =modules.network.max_redirects=      | =5=                          |
+| =modules.network.max_response_bytes= | =2097152=                    |
 | =modules.mq_mqtt.enabled=            | =false=                      |
 | =modules.mq_mqtt.broker_uri=         | =mqtt://localhost:1883=      |
 | =modules.mq_mqtt.client_id=          | =podomation=                 |

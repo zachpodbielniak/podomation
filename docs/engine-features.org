@@ -578,7 +578,7 @@ For more than the first match it takes =pod_regex_find_all()=, =pod_regex_split(
 :END:
 What a handler makes of a text can be far longer than the text: every row of a CSV has all the headers again in JSON, for one. Such a handler stops at 16 MiB (=POD_OUTPUT_MAX=), while it builds what it returns. It then fails and calls =pod_dispatch_undecided()=.
 
-The same 16 MiB is what the =network= handlers take of a server's answer, after decompression (see [[file:modules/network.org::#answer-limit][How much of an answer is taken]]). A handler that is answered with more fails, but does not call =pod_dispatch_undecided()=: it is the server's doing and not the text's.
+The =network= handlers have a limit of their own on a server's answer, =max_response_bytes=, 2 MiB unless the configuration says otherwise (see [[file:modules/network.org::#answer-limit][How much of an answer is taken]]). A handler that is answered with more fails, but does not call =pod_dispatch_undecided()=: it is the server's doing and not the text's. The =json= handlers take a text of 16 MiB, and one that is longer is undecided.
 
 In the same way =pod_json_check()= is asked before json-glib gets a text from outside. It refuses a text in which names repeat or were chosen to collide in json-glib's hash table often enough to take long: thousands in one object, or a few hundred in each of very many. An object may have any number of ordinary names.
 
