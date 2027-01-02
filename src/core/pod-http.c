@@ -643,9 +643,13 @@ body_limit_log(BodyLimit *limit, guint max_bytes)
         limit->unlogged++;
         return;
     }
-    g_warning("%s: refused a request body of more than %u bytes "
-              "(max_body_bytes); %u more since the last report",
-              limit->name, max_bytes, limit->unlogged);
+    if (max_bytes == 0)
+        g_warning("%s: refused a request to a listener that is gone; %u more "
+                  "since the last report", limit->name, limit->unlogged);
+    else
+        g_warning("%s: refused a request body of more than %u bytes "
+                  "(max_body_bytes); %u more since the last report",
+                  limit->name, max_bytes, limit->unlogged);
     limit->logged   = now;
     limit->unlogged = 0;
 }
@@ -661,12 +665,21 @@ body_refuse(SoupServerMessage *message,
     Refused      *refused;
     GIOStream    *stream;
 
+    /* Over HTTP/2 this is called again for what still comes. */
+    if (soup_server_message_get_status(message) == 413)
+        return;
+
     body_limit_log(limit, max_bytes);
 
     soup_message_body_set_accumulate(
         soup_server_message_get_request_body(message), FALSE);
     /* For whoever asks what became of the request. */
     soup_server_message_set_status(message, 413, NULL);
+
+    /* libsoup cannot give up one stream of an HTTP/2 connection: it ends the
+     * process (g_assert_not_reached()). It is left to send the answer. */
+    if (soup_server_message_get_http_version(message) == SOUP_HTTP_2_0)
+        return;
 
     stream = soup_server_message_steal_connection(message);
     if (stream == NULL)
@@ -693,7 +706,7 @@ body_refuse(SoupServerMessage *message,
         g_main_context_pop_thread_default(context);
 }
 
-/* The limit as it is now, or 0 if the listener is gone. */
+/* The limit as it is now, or 0 if the listener is gone: nothing is taken. */
 static guint
 body_limit_now(BodyLimit *limit)
 {
@@ -712,10 +725,11 @@ body_got_headers_cb(SoupServerMessage *message, gpointer data)
     guint               max_bytes = body_limit_now(data);
 
     headers = soup_server_message_get_request_headers(message);
-    if (max_bytes != 0 &&
-        soup_message_headers_get_encoding(headers) ==
-            SOUP_ENCODING_CONTENT_LENGTH &&
-        soup_message_headers_get_content_length(headers) > (goffset)max_bytes)
+    if (max_bytes == 0 ||
+        (soup_message_headers_get_encoding(headers) ==
+             SOUP_ENCODING_CONTENT_LENGTH &&
+         soup_message_headers_get_content_length(headers) >
+             (goffset)max_bytes))
         body_refuse(message, data, max_bytes);
 }
 
@@ -727,7 +741,7 @@ body_got_chunk_cb(SoupServerMessage *message, GBytes *chunk, gpointer data)
     gsize *seen = g_object_get_data(G_OBJECT(message), "pod-body-seen");
 
     *seen += g_bytes_get_size(chunk);
-    if (max_bytes != 0 && *seen > max_bytes)
+    if (max_bytes == 0 || *seen > max_bytes)
         body_refuse(message, data, max_bytes);
 }
 

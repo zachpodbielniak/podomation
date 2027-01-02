@@ -22,6 +22,8 @@ github->config(max_body_bytes: 8388608);
 
 A value outside the range is ignored with a warning and the one before it stays.
 
+Over HTTP/2, which libsoup offers only when =SOUP_SERVER_HTTP2= is set in the environment, a body that is too large is answered 413 and not kept, but the connection stays and the rest of the body is received. A server that has outlived its listener answers every request with 413.
+
 ** What happens to a larger request
 
 - With a =Content-Length= over the limit it is answered =413 Content Too Large= when its headers are in, before any of the body. =Expect: 100-continue= gets the 413 instead of the 100.

@@ -12,11 +12,14 @@
  */
 
 #include <podomation.h>
+#include <libsoup/soup.h>
 #include <gio/gio.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "core/pod-http.h"
 #include "pod-test-cpu.h"
+#include "pod-test-quiet.h"
 
 #define SECRET "the-secret"
 
@@ -637,6 +640,196 @@ collect(const gchar *domain, GLogLevelFlags level, const gchar *message,
 	g_string_append_printf(logged, "%s\n", message);
 }
 
+/* --- A server of the test's own --- */
+
+/* The certificate and key of test-email-tls.c. They secure nothing. */
+static const gchar tls_certificate_pem[] =
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIBaDCCAQ6gAwIBAgIUdBrl+9guZi/0dWXVbAr6G4wKwRgwCgYIKoZIzj0EAwIw\n"
+    "HDEaMBgGA1UEAwwRbGlicmVjbGF3IHRlc3QgQ0EwIBcNMjYxMjIzMjM1MDM1WhgP\n"
+    "MjEyNjExMjkyMzUwMzVaMCAxHjAcBgNVBAMMFWxpYnJlY2xhdyB0ZXN0IHNlcnZl\n"
+    "cjBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABO5pcL9XuUji2ZDVEB0gBWd/x+Gf\n"
+    "02Kl2BPanzG2+/VqpsGxSwRbc7OtyHDbEVnqLUTOV9fpJ3AFXuHMkLuxceGjKDAm\n"
+    "MA8GA1UdEQQIMAaHBAAAAAAwEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0E\n"
+    "AwIDSAAwRQIgNz+/gPzlJdWC+i8bPrCMn45MZ2B6yM4oG+X3fCI8FzwCIQC4zzee\n"
+    "+u8HJ1BAjIXVG47iZMWzWKqMvL4vd/vXo9wotQ==\n"
+    "-----END CERTIFICATE-----\n";
+static const gchar tls_key_pem[] =
+    "-----BEGIN PRIVATE KEY-----\n"
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgRnBAGLgfQpJ6/Oe9\n"
+    "z5NXO/9fte+vm1dFi/95yDXlrOehRANCAATuaXC/V7lI4tmQ1RAdIAVnf8fhn9Ni\n"
+    "pdgT2p8xtvv1aqbBsUsEW3Ozrchw2xFZ6i1EzlfX6SdwBV7hzJC7sXHh\n"
+    "-----END PRIVATE KEY-----\n";
+
+/* What got to a handler. */
+static void
+own_handler(SoupServer *server, SoupServerMessage *msg, const char *path,
+            GHashTable *query, gpointer data)
+{
+	(void)server;
+	(void)path;
+	(void)query;
+	(*(guint *)data)++;
+	soup_server_message_set_status(msg, 200, NULL);
+}
+
+typedef struct
+{
+	gboolean done;
+	guint    status;
+	guint    version;
+} Sent;
+
+static void
+sent_cb(GObject *source, GAsyncResult *result, gpointer data)
+{
+	Sent                  *sent = data;
+	g_autoptr(GBytes)      body = NULL;
+	SoupMessage           *msg;
+
+	msg  = soup_session_get_async_result_message(SOUP_SESSION(source),
+	                                             result);
+	body = soup_session_send_and_read_finish(SOUP_SESSION(source), result,
+	                                         NULL);
+	sent->status  = soup_message_get_status(msg);
+	sent->version = soup_message_get_http_version(msg);
+	sent->done    = TRUE;
+}
+
+static gboolean
+any_certificate(SoupMessage *msg, GTlsCertificate *certificate,
+                GTlsCertificateFlags errors, gpointer data)
+{
+	(void)msg;
+	(void)certificate;
+	(void)errors;
+	(void)data;
+	return TRUE;
+}
+
+/* Posts @length bytes to @server, all of it on this thread. */
+static Sent
+send_to(SoupServer *server, gsize length)
+{
+	g_autoptr(SoupSession) session = soup_session_new();
+	g_autoptr(SoupMessage) msg = NULL;
+	g_autoptr(GBytes)      body = NULL;
+	g_autofree gchar      *url = NULL;
+	GSList                *uris = soup_server_get_uris(server);
+	Sent                   sent = { 0 };
+
+	url = g_strdup_printf("%s://127.0.0.1:%d/", g_uri_get_scheme(uris->data),
+	                      g_uri_get_port(uris->data));
+	g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
+	msg  = soup_message_new("POST", url);
+	g_signal_connect(msg, "accept-certificate",
+	                 G_CALLBACK(any_certificate), NULL);
+	body = g_bytes_new_take(g_malloc0(length), length);
+	soup_message_set_request_body_from_bytes(msg, "text/plain", body);
+	soup_session_send_and_read_async(session, msg, G_PRIORITY_DEFAULT, NULL,
+	                                 sent_cb, &sent);
+	while (!sent.done)
+		g_main_context_iteration(NULL, TRUE);
+	return sent;
+}
+
+static SoupServer *
+own_server(GObject *module, gboolean tls, guint *handled)
+{
+	SoupServer        *server = soup_server_new(NULL, NULL);
+	g_autoptr(GError)  error = NULL;
+
+	pod_http_server_limit_body(server, module, "test");
+	soup_server_add_handler(server, NULL, own_handler, handled, NULL);
+	if (tls)
+	{
+		g_autofree gchar *pem = g_strconcat(tls_certificate_pem,
+		                                    tls_key_pem, NULL);
+		g_autoptr(GTlsCertificate) certificate =
+			g_tls_certificate_new_from_pem(pem, -1, &error);
+
+		g_assert_no_error(error);
+		soup_server_set_tls_certificate(server, certificate);
+	}
+	soup_server_listen_local(server, 0,
+	                         SOUP_SERVER_LISTEN_IPV4_ONLY |
+	                         (tls ? SOUP_SERVER_LISTEN_HTTPS : 0), &error);
+	g_assert_no_error(error);
+	return server;
+}
+
+static GObject *
+own_module(void)
+{
+	PodModule *loaded = pod_module_manager_get_module(manager, "http");
+	GObject   *module = g_object_new(G_OBJECT_TYPE(loaded), NULL);
+
+	g_object_set(module, "max-body-bytes", 4096u, NULL);
+	return module;
+}
+
+/* A server that has outlived its listener takes nothing. */
+static void
+test_listener_gone(void)
+{
+	GObject               *module = own_module();
+	guint                  handled = 0;
+	g_autoptr(SoupServer)  server = own_server(module, FALSE, &handled);
+	PodTestQuiet           quiet;
+	Sent                   sent;
+	g_autofree gchar      *log = NULL;
+
+	sent = send_to(server, 16);
+	g_assert_cmpuint(sent.status, ==, 200);
+	g_object_unref(module);
+	pod_test_quiet_begin(&quiet);
+	sent = send_to(server, 16);
+	g_assert_cmpuint(sent.status, ==, 413);
+	/* Not even one that brings nothing. */
+	sent = send_to(server, 0);
+	log = pod_test_quiet_end(&quiet);
+	g_assert_cmpuint(sent.status, ==, 413);
+	g_assert_cmpuint(handled, ==, 1);
+	g_assert_nonnull(strstr(log, "gone"));
+	soup_server_disconnect(server);
+}
+
+/* libsoup ends the process if a connection of HTTP/2 is taken from it. */
+static void
+test_http2(void)
+{
+	g_autoptr(GObject)    module = NULL;
+	g_autoptr(SoupServer) server = NULL;
+	PodTestQuiet          quiet;
+	guint                 handled = 0;
+	Sent                  sent;
+
+	if (!g_test_subprocess())
+	{
+		g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+		                       G_TEST_SUBPROCESS_DEFAULT);
+		g_test_trap_assert_passed();
+		return;
+	}
+	g_setenv("SOUP_SERVER_HTTP2", "1", TRUE);
+	module = own_module();
+	server = own_server(module, TRUE, &handled);
+
+	sent = send_to(server, 16);
+	if (sent.version != SOUP_HTTP_2_0)
+	{
+		g_test_skip("no HTTP/2 here");
+		return;
+	}
+	g_assert_cmpuint(sent.status, ==, 200);
+	pod_test_quiet_begin(&quiet);
+	sent = send_to(server, 1024 * 1024);
+	g_free(pod_test_quiet_end(&quiet));
+	g_assert_cmpuint(sent.status, ==, 413);
+	g_assert_cmpuint(handled, ==, 1);
+	soup_server_disconnect(server);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -693,6 +886,9 @@ main(int argc, char *argv[])
 	}
 	g_test_add_func("/webhook-limits/option", test_option);
 	g_test_add_func("/webhook-limits/gitlab-raw-body", test_gitlab_raw_body);
+
+	g_test_add_func("/webhook-limits/listener-gone", test_listener_gone);
+	g_test_add_func("/webhook-limits/http2", test_http2);
 
 	return g_test_run();
 }
