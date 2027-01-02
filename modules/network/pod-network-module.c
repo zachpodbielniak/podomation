@@ -2238,7 +2238,19 @@ uri_port(GUri *uri)
     return g_ascii_strcasecmp(g_uri_get_scheme(uri), "https") == 0 ? 443 : 80;
 }
 
-/* Whether @one and @other have the same scheme, host and port. */
+/* Whether @uri is of a scheme that an origin is known for. The two compared
+ * have the same one, so one of them is asked. */
+static gboolean
+uri_is_web(GUri *uri)
+{
+    return g_ascii_strcasecmp(g_uri_get_scheme(uri), "http") == 0 ||
+           g_ascii_strcasecmp(g_uri_get_scheme(uri), "https") == 0;
+}
+
+/*
+ * Whether @one and @other have the same scheme, host and port. Only http and
+ * https have an origin here: uri_port() knows no other scheme's port.
+ */
 static gboolean
 same_origin(const gchar *one,
             const gchar *other)
@@ -2246,7 +2258,7 @@ same_origin(const gchar *one,
     g_autoptr(GUri) a = g_uri_parse(one, G_URI_FLAGS_NONE, NULL);
     g_autoptr(GUri) b = g_uri_parse(other, G_URI_FLAGS_NONE, NULL);
 
-    return a != NULL && b != NULL &&
+    return a != NULL && b != NULL && uri_is_web(a) &&
            g_uri_get_host(a) != NULL && g_uri_get_host(b) != NULL &&
            g_ascii_strcasecmp(g_uri_get_scheme(a), g_uri_get_scheme(b)) == 0 &&
            g_ascii_strcasecmp(g_uri_get_host(a), g_uri_get_host(b)) == 0 &&

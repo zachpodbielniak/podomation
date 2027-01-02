@@ -1051,6 +1051,37 @@ test_url_in_error(void)
 	g_assert_null(strstr(shown, "s3cr3t"));
 }
 
+/* A scheme other than http or https has no origin, not even its own. */
+static void
+test_origin(void)
+{
+	g_assert_true(same_origin("http://h/a", "HTTP://H:80/b"));
+	g_assert_true(same_origin("https://h/a", "https://h:443/b"));
+	g_assert_false(same_origin("http://h/a", "https://h/a"));
+	g_assert_false(same_origin("ftp://h/a", "ftp://h/b"));
+	g_assert_false(same_origin("ftp://h/a", "ftp://h:80/b"));
+	g_assert_false(same_origin("wss://h/a", "wss://h:80/b"));
+	g_assert_false(same_origin("ws://h/a", "ws://h/b"));
+}
+
+/* ... and a Link of such a scheme takes no credential anywhere. */
+static void
+test_paginate_link_scheme(gconstpointer data)
+{
+	g_autofree gchar *link = g_strconcat(data, "://@H@/links/2", NULL);
+	Run               run;
+
+	run_init(&run);
+	run.one->link = expand(&run, link);
+	run_rule(&run, "network->paginate(url: " Q("@U@/links") ", strategy: "
+	         Q("link_header") ", max_pages: 2, auth_type: " Q("bearer")
+	         ", auth_value: " Q("s3cr3t") ")", FALSE, FALSE);
+	g_assert_false(run.ok);
+	g_assert_cmpuint(server_count(run.one), ==, 1);
+	g_assert_nonnull(strstr(run.log, "on another server"));
+	run_clear(&run);
+}
+
 /* With strict interpolation an unset variable keeps the call from going. */
 static void
 test_strict_unset(void)
@@ -1292,6 +1323,11 @@ main(int argc, char **argv)
 	g_test_add_func("/network-rules/encoding/cursor",
 	                test_cursor_encoding);
 	g_test_add_func("/network-rules/url-in-error", test_url_in_error);
+	g_test_add_func("/network-rules/origin", test_origin);
+	g_test_add_data_func("/network-rules/paginate-link/ftp", "ftp",
+	                     test_paginate_link_scheme);
+	g_test_add_data_func("/network-rules/paginate-link/wss", "wss",
+	                     test_paginate_link_scheme);
 	g_test_add_func("/network-rules/strict-unset", test_strict_unset);
 	g_test_add_func("/network-rules/documented", test_documented);
 	g_test_add_func("/network-rules/trace", test_trace);
