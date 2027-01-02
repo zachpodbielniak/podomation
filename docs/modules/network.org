@@ -90,7 +90,9 @@ and write =headers: \"${API_HEADERS}\"=. An event field that holds a whole JSON 
 
 *Warning:* an object taken whole from an event lets whoever sends the event choose the headers of the request, =Authorization= among them. Do it only with a source you trust.
 
-Some headers cannot be set, by =headers= or by =auth_header=, in any case of letters: =Host=, =Content-Length=, =Transfer-Encoding=, =TE=, =Trailer=, =Connection=, =Keep-Alive=, =Proxy-Connection=, =Upgrade=, =Expect= and =Proxy-Authorization=. All but the last frame the request, say who it is for or are about the connection, and the module's own request already does. =Proxy-Authorization= carries the proxy's password: through the tunnel of an =https= proxy a request header reaches the server and not the proxy. A call that names one fails. So does a =headers= object with two names that differ only in case, as one value would silently replace the other.
+Some headers cannot be set, by =headers= or by =auth_header=, in any case of letters: =Host=, =Content-Length=, =Transfer-Encoding=, =TE=, =Trailer=, =Connection=, =Keep-Alive=, =Proxy-Connection=, =Upgrade=, =Expect= and =Proxy-Authorization=. All but the last frame the request, say who it is for or are about the connection, and the module's own request already does. =Proxy-Authorization= carries the proxy's password: through the tunnel of an =https= proxy a request header reaches the server and not the proxy. A call that names one fails. So does a =headers= object with two names that differ only in case, as one value would silently replace the other. With the exact same name twice the JSON parser keeps the last one and says nothing.
+
+With =auth_type= given, =headers= must not name the header that it sets, in any case of letters: =Authorization= for =bearer= and =basic=, =auth_header= (default =X-API-Key=) for =api_key=. Such a call fails and nothing is sent.
 
 An unset variable, or a field that is not there, gives an empty argument, which is an absent one: the request goes out without the headers. With =interpolation_strict= set, an unset variable fails the call instead.
 
@@ -105,6 +107,7 @@ Nothing is sent, and the log names the argument and not its value, when:
 - =timeout= or =max_pages= is not a whole number from 0 up, or =follow_redirects= is no switch;
 - =auth_type= is unknown, or =auth_type= or =auth_value= is given without the other;
 - =headers= is no JSON object, has a name that is no HTTP token, that may not be set (see [[#headers][Headers]]) or that is there twice but for case, or a value that is not a string, or has CR, LF or NUL, written out or as =\\u000a= and the like;
+- =headers= names the header that =auth_type= sets;
 - =auth_value= (=bearer=, =api_key=), =content_type= or =field_name= holds CR or LF, =file_path= names a file with one, =auth_header= or =method= is no HTTP token, or =auth_header= is a header that may not be set.
 
 --------------

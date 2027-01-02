@@ -404,6 +404,7 @@ network_header_is_reserved(const gchar *name)
  * The headers argument, looked at before a request is made of it. What
  * cannot be applied as written fails the call: the request would otherwise
  * go out without what the rule gives it, which may be its credential.
+ * So does a name that auth_type sets too, which would replace the credential.
  * Runs on the worker thread, as the parsing of it can take a while.
  * No message repeats anything of a value.
  */
@@ -416,14 +417,25 @@ network_check_headers(GVariant  *params,
     g_autoptr(GHashTable) seen = NULL;
     const gchar          *text = NULL;
     const gchar          *problem = NULL;
+    const gchar          *auth_type = NULL;
+    const gchar          *auth_header = NULL;
+    const gchar          *auth_name = NULL;
     JsonNode             *root;
     JsonObject           *object;
     GList                *l;
 
-    if (!network_read_string(params, "headers", &text, error))
+    if (!network_read_string(params, "headers", &text, error) ||
+        !network_read_string(params, "auth_type", &auth_type, error) ||
+        !network_read_string(params, "auth_header", &auth_header, error))
         return FALSE;
     if (text == NULL)
         return TRUE;
+
+    /* The header that apply_auth_headers() is going to set, if any. */
+    if (auth_type != NULL && g_ascii_strcasecmp(auth_type, "api_key") == 0)
+        auth_name = auth_header != NULL ? auth_header : "X-API-Key";
+    else if (auth_type != NULL)
+        auth_name = "Authorization";
 
     if (network_json_writes_nul(text))
         problem = "has a NUL in it";
@@ -459,6 +471,12 @@ network_check_headers(GVariant  *params,
         {
             g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                         "'headers' must not set %s", name);
+            return FALSE;
+        }
+        if (auth_name != NULL && g_ascii_strcasecmp(name, auth_name) == 0)
+        {
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                        "'headers' sets %s, which auth_type sets too", name);
             return FALSE;
         }
         /* Header names know no case: the one would replace the other. */
@@ -2902,6 +2920,8 @@ pod_network_module_get_help(PodModule *module)
         "  Neither headers nor auth_header may set Host, Content-Length,\n"
         "  Transfer-Encoding, TE, Trailer, Connection, Keep-Alive,\n"
         "  Proxy-Connection, Upgrade, Expect or Proxy-Authorization.\n"
+        "  With auth_type, headers must not name the header it sets:\n"
+        "  Authorization (bearer, basic), or auth_header (api_key).\n"
         "\n"
         "REDIRECTS\n"
         "  A request carrying a credential -- auth_type/auth_value, user:pass@\n"

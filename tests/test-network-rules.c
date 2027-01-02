@@ -978,6 +978,75 @@ test_reserved_headers(void)
 	run_clear(&run);
 }
 
+/*
+ * A header that auth_type sets too would silently take its place: the call
+ * fails and nothing is sent. Names that do not collide still go out.
+ */
+static void
+test_header_over_auth(void)
+{
+	static const struct
+	{
+		const gchar *auth;
+		const gchar *name;
+	} clash[] = {
+		{ "auth_type: 'bearer'", "aUTHORIZATION" },
+		{ "auth_type: 'BASIC'", "Authorization" },
+		{ "auth_type: 'api_key'", "x-api-KEY" },
+		{ "auth_type: 'Api_Key', auth_header: 'X-Own'", "x-OWN" },
+		{ "auth_type: 'api_key', auth_header: 'authorization'",
+		  "Authorization" }
+	}, fine[] = {
+		{ "auth_type: 'bearer', auth_header: 'X-Own'", "X-Own" },
+		{ "auth_type: 'api_key'", "Authorization" },
+		{ "auth_type: 'api_key', auth_header: 'X-Own'", "X-API-Key" }
+	};
+	Run   run;
+	guint i;
+
+	run_init(&run);
+	for (i = 0; i < G_N_ELEMENTS(clash) + G_N_ELEMENTS(fine); i++)
+	{
+		gboolean          bad = i < G_N_ELEMENTS(clash);
+		const gchar      *auth = bad ? clash[i].auth
+		                             : fine[i - G_N_ELEMENTS(clash)].auth;
+		const gchar      *name = bad ? clash[i].name
+		                             : fine[i - G_N_ELEMENTS(clash)].name;
+		g_autoptr(GString) call = g_string_new(NULL);
+		g_autofree gchar  *object = NULL;
+
+		object = g_strdup_printf("{\"%s\": \"own-value\"}", name);
+		g_setenv("POD_TEST_CLASH", object, TRUE);
+		g_string_printf(call, GET_NAMED "%s, auth_value: 'key-value', "
+		                "headers: " Q("${POD_TEST_CLASH}") ")", auth);
+		g_string_replace(call, "'", "\"", 0);
+		run_rule(&run, call->str, FALSE, FALSE);
+		g_assert_cmpint(run.ok, ==, !bad);
+		if (bad)
+		{
+			g_autofree gchar *said = NULL;
+
+			said = g_strdup_printf("'headers' sets %s, which auth_type "
+			                       "sets too", name);
+			g_assert_nonnull(strstr(run.log, said));
+			g_assert_null(strstr(run.log, "own-value"));
+			g_assert_null(strstr(run.log, "key-value"));
+			g_assert_cmpuint(server_count(run.one), ==, 0);
+		}
+		else
+		{
+			const gchar *request;
+
+			request = g_ptr_array_index(run.one->seen,
+			                            run.one->seen->len - 1);
+			g_assert_nonnull(strstr(request, "own-value"));
+		}
+	}
+	g_assert_cmpuint(server_count(run.one), ==, G_N_ELEMENTS(fine));
+	g_unsetenv("POD_TEST_CLASH");
+	run_clear(&run);
+}
+
 /* The server decodes every form value to the text that was given. */
 static void
 test_oauth2_encoding(void)
@@ -1319,6 +1388,8 @@ main(int argc, char **argv)
 	                test_redirect_harmless);
 	g_test_add_func("/network-rules/reserved-headers",
 	                test_reserved_headers);
+	g_test_add_func("/network-rules/header-over-auth",
+	                test_header_over_auth);
 	g_test_add_func("/network-rules/encoding/oauth2",
 	                test_oauth2_encoding);
 	g_test_add_func("/network-rules/encoding/cursor",
