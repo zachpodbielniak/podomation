@@ -18,6 +18,19 @@
  */
 #define FS_BTRFS_COMMAND_TIMEOUT_MS (30000)
 
+/*
+ * What `btrfs subvolume list` may answer, in bytes. A subvolume is its path
+ * and about 40 more: 8 MiB are 100,000 subvolumes with paths of 40
+ * characters.
+ */
+#define FS_BTRFS_MAX_LIST (8 * 1024 * 1024)
+
+/* The subvolumes of one answer. Nobody changes them once they are made. */
+typedef struct _BtrfsSubvolumes BtrfsSubvolumes;
+
+BtrfsSubvolumes *pod_fs_btrfs_subvolumes_ref  (BtrfsSubvolumes *self);
+void             pod_fs_btrfs_subvolumes_unref(BtrfsSubvolumes *self);
+
 struct _PodFsBtrfsModule
 {
     PodModule parent_instance;
@@ -41,7 +54,7 @@ struct _PodFsBtrfsModule
     guint          poll_step;           /* which command of it is out */
     guint          command_timeout_ms;  /* of each */
     GHashTable *last_device_stats;      /* device path -> error counts */
-    GPtrArray  *last_subvolumes;        /* cached subvolume list */
+    BtrfsSubvolumes *last_subvolumes;   /* cached subvolume list */
     guint       last_capacity;          /* cached capacity percentage */
     gboolean    last_scrub_running;     /* was scrub running last poll? */
     gboolean    last_balance_running;

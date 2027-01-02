@@ -37,7 +37,7 @@ pod sound = audio->new();
 *Event data:* =a{sv}= --- =sink= (default sink name), =volume= (=i=, percent),
 =muted= (=s=, ="true"/"false"=).
 
-Each line of =pactl subscribe= that matters is followed by one =pactl get-default-sink= and one =wpctl get-volume=, which do not hold the engine's loop. The next line is read when they have answered, so every line has its event, in order; with slow programs the events are late and not fewer. =start()= does not wait for the first such query, which raises nothing: it is what the first line is compared with. One that fails or takes longer than 5 seconds a program changes nothing that is remembered.
+Each line of =pactl subscribe= that matters is followed by one =pactl get-default-sink= and one =wpctl get-volume=, which do not hold the engine's loop. The next line is read when they have answered, so every line has its event, in order; with slow programs the events are late and not fewer. =start()= does not wait for the first such query, which raises nothing: it is what the first line is compared with. One that fails or takes longer than 5 seconds a program changes nothing that is remembered; so does one that writes more than 256 KiB, which is logged once.
 
 =get_status= and the other handlers still run =pactl= and =wpctl= on the loop, up to 5 seconds each.
 

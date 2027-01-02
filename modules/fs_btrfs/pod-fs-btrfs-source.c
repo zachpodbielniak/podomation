@@ -501,47 +501,148 @@ poll_capacity(PodFsBtrfsModule *self, const gchar *output)
 /* ------------------------------------------------------------------ */
 
 /*
- * The paths in the order they are listed.
- *
- * @ids: gets the ID of each, keyed by the path in the array
+ * The subvolumes of one answer. The paths are pieces of @text, in the order
+ * they are listed, and @lines has the line that each is the end of: a list
+ * of 100,000 is three allocations, and is let go as fast on the loop.
  */
-static GPtrArray *
-parse_subvolume_list(const gchar *output, GHashTable *ids)
+struct _BtrfsSubvolumes
 {
-    GPtrArray *subvols;
-    gchar **lines;
+    gint        ref_count;
+    gchar      *text;
+    GPtrArray  *paths;
+    GHashTable *lines;
+};
+
+BtrfsSubvolumes *
+pod_fs_btrfs_subvolumes_ref(BtrfsSubvolumes *self)
+{
+    g_atomic_int_inc(&self->ref_count);
+    return self;
+}
+
+void
+pod_fs_btrfs_subvolumes_unref(BtrfsSubvolumes *self)
+{
+    if (!g_atomic_int_dec_and_test(&self->ref_count))
+        return;
+
+    g_hash_table_unref(self->lines);
+    g_ptr_array_unref(self->paths);
+    g_free(self->text);
+    g_free(self);
+}
+
+/*
+ * @text: (transfer full): lines like
+ *   ID 256 gen 123 top level 5 path subvol1
+ */
+static BtrfsSubvolumes *
+subvolumes_parse(gchar *text)
+{
+    BtrfsSubvolumes *self;
+    gchar           *line;
+    gchar           *next;
+
+    self            = g_new0(BtrfsSubvolumes, 1);
+    self->ref_count = 1;
+    self->text      = text;
+    self->paths     = g_ptr_array_new();
+    self->lines     = g_hash_table_new(g_str_hash, g_str_equal);
+
+    for (line = text; line != NULL; line = next)
+    {
+        gchar *path;
+
+        next = strchr(line, '\n');
+        if (next != NULL)
+            *next++ = '\0';
+
+        line = g_strstrip(line);
+        path = strstr(line, " path ");
+        if (path == NULL)
+            continue;
+        path += strlen(" path ");
+
+        g_ptr_array_add(self->paths, path);
+        if (!g_hash_table_contains(self->lines, path))
+            g_hash_table_insert(self->lines, path, line);
+    }
+
+    return self;
+}
+
+/* The ID of one of its paths, or 0. */
+static gint64
+subvolumes_id(BtrfsSubvolumes *self, const gchar *path)
+{
+    const gchar *line = g_hash_table_lookup(self->lines, path);
+
+    if (line == NULL || !g_str_has_prefix(line, "ID "))
+        return 0;
+    return g_ascii_strtoll(line + 3, NULL, 10);
+}
+
+/* Adds to @to the paths of @self that @other has not. */
+static void
+subvolumes_without(BtrfsSubvolumes *self, BtrfsSubvolumes *other,
+                   GPtrArray *to)
+{
     guint i;
 
-    subvols = g_ptr_array_new_with_free_func(g_free);
-
-    /*
-     * Output format:
-     *   ID 256 gen 123 top level 5 path subvol1
-     *   ID 257 gen 124 top level 5 path subvol2
-     */
-    lines = g_strsplit(output, "\n", -1);
-    for (i = 0; lines[i] != NULL; i++)
+    for (i = 0; i < self->paths->len; i++)
     {
-        gchar *line = g_strstrip(lines[i]);
-        gchar *path_marker;
-        gchar *path;
-        gint64 id = 0;
+        gpointer path = g_ptr_array_index(self->paths, i);
 
-        path_marker = strstr(line, " path ");
-        if (path_marker == NULL)
-            continue;
-
-        path = g_strdup(path_marker + 6);
-        g_ptr_array_add(subvols, path);
-
-        if (g_str_has_prefix(line, "ID "))
-            id = g_ascii_strtoll(line + 3, NULL, 10);
-        if (!g_hash_table_contains(ids, path))
-            g_hash_table_insert(ids, path, g_memdup2(&id, sizeof(id)));
+        if (!g_hash_table_contains(other->lines, path))
+            g_ptr_array_add(to, path);
     }
-    g_strfreev(lines);
+}
 
-    return subvols;
+/* What the comparison gets (@text, @last), and what it gives (the rest, and
+ * @last again). */
+typedef struct
+{
+    gchar           *text;      /* what the command answered */
+    BtrfsSubvolumes *last;      /* (nullable) */
+    BtrfsSubvolumes *now;
+    GPtrArray       *created;   /* paths of @now */
+    GPtrArray       *deleted;   /* paths of @last */
+} SubvolumePoll;
+
+static void
+subvolume_poll_free(gpointer data)
+{
+    SubvolumePoll *poll = data;
+
+    g_clear_pointer(&poll->created, g_ptr_array_unref);
+    g_clear_pointer(&poll->deleted, g_ptr_array_unref);
+    g_clear_pointer(&poll->now, pod_fs_btrfs_subvolumes_unref);
+    g_clear_pointer(&poll->last, pod_fs_btrfs_subvolumes_unref);
+    g_free(poll->text);
+    g_free(poll);
+}
+
+/* On a thread: reads the list and finds what is new in it and what gone. */
+static gpointer
+compare_subvolumes(gpointer data, GCancellable *cancellable, GError **error)
+{
+    SubvolumePoll *job  = data;
+    SubvolumePoll *poll = g_new0(SubvolumePoll, 1);
+
+    (void)cancellable;
+    (void)error;
+
+    poll->last    = g_steal_pointer(&job->last);
+    poll->now     = subvolumes_parse(g_steal_pointer(&job->text));
+    poll->created = g_ptr_array_new();
+    poll->deleted = g_ptr_array_new();
+
+    if (poll->last != NULL)
+    {
+        subvolumes_without(poll->now, poll->last, poll->created);
+        subvolumes_without(poll->last, poll->now, poll->deleted);
+    }
+    return poll;
 }
 
 static void
@@ -563,52 +664,58 @@ emit_subvolume(PodFsBtrfsModule *self, const gchar *event_name,
     g_signal_emit_by_name(self, "event-fired", event_name, event_data);
 }
 
-/*
- * What is new and what is gone, each in the order it was listed. Compared
- * by a hash: a filesystem that is snapshotted has thousands of subvolumes,
- * and this is done on the loop.
- */
+static void
+subvolumes_compared(PodSourceWork *work,
+                    gpointer       result,
+                    const GError  *error,
+                    gpointer       owner)
+{
+    PodFsBtrfsModule *self = owner;
+    SubvolumePoll    *poll = result;
+    guint             i;
+
+    (void)work;
+
+    /* The thread could not be started: the next poll tries again. */
+    if (error != NULL)
+    {
+        g_warning("FsBtrfsModule: subvolumes not compared: %s",
+                  error->message);
+        return;
+    }
+
+    g_clear_pointer(&self->last_subvolumes, pod_fs_btrfs_subvolumes_unref);
+    self->last_subvolumes = pod_fs_btrfs_subvolumes_ref(poll->now);
+
+    for (i = 0; i < poll->created->len; i++)
+    {
+        const gchar *path = g_ptr_array_index(poll->created, i);
+
+        emit_subvolume(self, "on_subvolume_created", path,
+                       subvolumes_id(poll->now, path));
+    }
+    for (i = 0; i < poll->deleted->len; i++)
+        emit_subvolume(self, "on_subvolume_deleted",
+                       g_ptr_array_index(poll->deleted, i), 0);
+}
+
+/* A filesystem that is snapshotted has very many: compared on a thread. */
 static void
 poll_subvolumes(PodFsBtrfsModule *self, const gchar *output)
 {
-    g_autoptr(GPtrArray)  current = NULL;
-    g_autoptr(GPtrArray)  last    = NULL;
-    g_autoptr(GHashTable) ids     = NULL;
-    g_autoptr(GHashTable) known   = NULL;
-    guint                 i;
+    SubvolumePoll *job;
 
     if (output == NULL)
         return;
 
-    ids     = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
-    current = parse_subvolume_list(output, ids);
+    job       = g_new0(SubvolumePoll, 1);
+    job->text = g_strdup(output);
+    if (self->last_subvolumes != NULL)
+        job->last = pod_fs_btrfs_subvolumes_ref(self->last_subvolumes);
 
-    last = g_steal_pointer(&self->last_subvolumes);
-    self->last_subvolumes = g_ptr_array_ref(current);
-
-    if (last == NULL)
-        return;
-
-    known = g_hash_table_new(g_str_hash, g_str_equal);
-    for (i = 0; i < last->len; i++)
-        g_hash_table_add(known, g_ptr_array_index(last, i));
-
-    for (i = 0; i < current->len; i++)
-    {
-        const gchar *path = g_ptr_array_index(current, i);
-
-        if (!g_hash_table_contains(known, path))
-            emit_subvolume(self, "on_subvolume_created", path,
-                           *(gint64 *)g_hash_table_lookup(ids, path));
-    }
-
-    for (i = 0; i < last->len; i++)
-    {
-        const gchar *path = g_ptr_array_index(last, i);
-
-        if (!g_hash_table_contains(ids, path))
-            emit_subvolume(self, "on_subvolume_deleted", path, 0);
-    }
+    pod_source_work_call(self->poll_work, compare_subvolumes, job,
+                         subvolume_poll_free, subvolumes_compared,
+                         subvolume_poll_free);
 }
 
 /* ------------------------------------------------------------------ */
@@ -618,18 +725,20 @@ poll_subvolumes(PodFsBtrfsModule *self, const gchar *output)
 /*
  * One poll is five commands, one after the other, each compared with what
  * it answered last before the next one is asked. The order is part of it:
- * the events come out in the order of this table.
+ * the events come out in the order of this table. The last may ask for a step
+ * of its own.
  */
 static const struct
 {
     const gchar *words[4];
+    gsize        max_output;
     void       (*apply)(PodFsBtrfsModule *self, const gchar *output);
 } poll_steps[] = {
-    { { "scrub",      "status", NULL }, poll_scrub_status },
-    { { "balance",    "status", NULL }, poll_balance_status },
-    { { "device",     "stats",  NULL }, poll_device_stats },
-    { { "filesystem", "usage",  "-b", NULL }, poll_capacity },
-    { { "subvolume",  "list",   NULL }, poll_subvolumes }
+    { { "scrub",      "status", NULL }, 0, poll_scrub_status },
+    { { "balance",    "status", NULL }, 0, poll_balance_status },
+    { { "device",     "stats",  NULL }, 0, poll_device_stats },
+    { { "filesystem", "usage",  "-b", NULL }, 0, poll_capacity },
+    { { "subvolume",  "list",   NULL }, FS_BTRFS_MAX_LIST, poll_subvolumes }
 };
 
 static void poll_step(PodFsBtrfsModule *self, PodSourceWork *work);
@@ -643,12 +752,14 @@ poll_step_done(PodSourceWork *work,
 {
     PodFsBtrfsModule *self = owner;
 
-    (void)error;
-
-    /* NULL is a command that failed or took too long; the rest of the poll
-     * goes on without it. */
-    poll_steps[self->poll_step].apply(self,
-                                      exit_status == 0 ? stdout_text : NULL);
+    /*
+     * NULL is a command that failed or took too long; the rest of the poll
+     * goes on without it. One that wrote too much is not even that: `balance
+     * status` does not say by it that no balance is running.
+     */
+    if (!g_error_matches(error, POD_ERROR, POD_ERROR_SUBPROCESS_OUTPUT))
+        poll_steps[self->poll_step].apply(self, exit_status == 0
+                                                ? stdout_text : NULL);
 
     /* A handler of one of those events can have stopped the source, and
      * started it again: then the count is another poll's. */
@@ -681,6 +792,7 @@ poll_step(PodFsBtrfsModule *self, PodSourceWork *work)
     argv[2] = wrapped;
 
     pod_source_work_program(work, argv, self->command_timeout_ms,
+                            poll_steps[self->poll_step].max_output,
                             poll_step_done);
 }
 

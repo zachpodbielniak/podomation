@@ -364,6 +364,52 @@ test_zfs_restart_nested(void)
     }
 }
 
+/*
+ * The list grows over the limit. Nothing is new by that, and nothing is
+ * forgotten: when it is short again, what is raised is what has come since
+ * the last whole answer. Two polls over it are one warning.
+ */
+static void
+test_zfs_list_too_long(void)
+{
+    static const gchar *const expect[] = { "on_snapshot", NULL };
+    OffloadFix     *fix;
+    PodFsZfsModule *m;
+    OffloadLog      log;
+    GError         *error = NULL;
+    guint           i;
+
+    fix = offload_begin("instant");
+    m = zfs_new(10000);
+    offload_log_init(&log, NULL);
+    g_signal_connect(m, "event-fired", G_CALLBACK(offload_on_event), &log);
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
+    g_assert_true(offload_wait_count(NULL, fix, "zfs", "list", 1, 3000));
+    offload_pump(NULL, 200);
+
+    offload_set_long_out(fix, "zfs", "list", "tank/data@new\t2\n",
+                         "tank/data@other\t3\n", FS_ZFS_MAX_LIST);
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "PodFsZfsModule: *'zfs' 'list'*more than*bytes*");
+    for (i = 2; i <= 3; i++)
+    {
+        pod_source_work_kick(m->poll_work);
+        g_assert_true(offload_wait_count(NULL, fix, "zfs", "list", i, 3000));
+        offload_pump(NULL, 500);
+    }
+    g_test_assert_expected_messages();
+    g_assert_cmpuint(log.names->len, ==, 0);
+
+    offload_set_out(fix, "zfs", "list",
+                    "tank/data@base\t1\ntank/data@new\t2\n");
+    pod_source_work_kick(m->poll_work);
+    g_assert_true(offload_wait_count(NULL, fix, "zfs", "list", 4, 3000));
+    offload_pump(NULL, 300);
+    offload_assert_names(&log, expect);
+    zfs_stop_free(m, &log, fix);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -382,5 +428,6 @@ main(int argc, char *argv[])
     g_test_add_func("/fs_zfs/offload/event-order", test_zfs_event_order);
     g_test_add_func("/fs_zfs/offload/restart-nested",
                     test_zfs_restart_nested);
+    g_test_add_func("/fs_zfs/offload/list-too-long", test_zfs_list_too_long);
     return g_test_run();
 }

@@ -210,21 +210,41 @@ void pod_source_work_call(PodSourceWork       *self,
                           GDestroyNotify       result_destroy);
 
 /**
+ * POD_SOURCE_WORK_MAX_OUTPUT:
+ *
+ * What a program may write that answers with a status: 256 KiB. The callback
+ * can go through that much on the loop. One that answers with a list gets a
+ * limit of its own, and the list is gone through in a pod_source_work_call().
+ *
+ * Since: 1.13.0
+ */
+#define POD_SOURCE_WORK_MAX_OUTPUT (256 * 1024)
+
+/**
  * pod_source_work_program:
  * @self: a #PodSourceWork
  * @argv: (array zero-terminated=1): the program and its arguments
  * @timeout_ms: as for pod_subprocess_run_async()
+ * @max_output_bytes: the most it may write, stdout and stderr together; 0
+ *   for %POD_SOURCE_WORK_MAX_OUTPUT. There is always a limit
  * @ran: (scope notified): takes the answer
  *
  * As pod_source_work_call(), for a step that is a program: see
- * pod_subprocess_run_async(). It needs no thread, and is killed with its
- * process group by pod_source_work_stop().
+ * pod_subprocess_run_async_capped(). It needs no thread, and is killed with
+ * its process group by pod_source_work_stop().
+ *
+ * A program that writes more than it may is killed, and @ran gets
+ * %POD_ERROR_SUBPROCESS_OUTPUT and nothing of what it wrote. A warning with
+ * the program and its arguments is logged for that, and not again until the
+ * same program has answered or the source has been started anew. Nothing
+ * else is logged here.
  *
  * Since: 1.13.0
  */
 void pod_source_work_program(PodSourceWork       *self,
                              const gchar *const  *argv,
                              guint                timeout_ms,
+                             gsize                max_output_bytes,
                              PodSourceWorkRan     ran);
 
 /**

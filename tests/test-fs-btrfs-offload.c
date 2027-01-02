@@ -485,6 +485,67 @@ test_btrfs_device_brackets(void)
                      ==, 1);
 }
 
+/*
+ * Two answers that are cut: a list whose end would read as deleted, and a
+ * balance that would read as over. Neither is news, and one that fits again
+ * is compared with the last whole one.
+ */
+static void
+test_btrfs_answers_too_long(void)
+{
+    static const gchar *const expect[] = {
+        "on_balance_complete", "on_subvolume_deleted", NULL
+    };
+    OffloadFix       *fix;
+    PodFsBtrfsModule *m;
+    OffloadLog        log;
+    GError           *error = NULL;
+    guint             i;
+
+    fix = offload_begin("instant");
+    offload_set_out(fix, "btrfs", "balance", "Balance is running\n");
+    offload_set_out(fix, "btrfs", "subvolume",
+                    "ID 256 gen 1 top level 5 path home\n"
+                    "ID 257 gen 1 top level 5 path last\n");
+    m = btrfs_new(10000);
+    offload_log_init(&log, NULL);
+    g_signal_connect(m, "event-fired", G_CALLBACK(offload_on_event), &log);
+    g_assert_true(pod_event_source_start(POD_EVENT_SOURCE(m), NULL, &error));
+    g_assert_no_error(error);
+    g_assert_true(offload_wait_count(NULL, fix, "btrfs", "subvolume", 1, 3000));
+    offload_pump(NULL, 200);
+    g_assert_true(m->last_balance_running);
+
+    offload_set_long_out(fix, "btrfs", "balance", "", "0123456789abcde\n",
+                         POD_SOURCE_WORK_MAX_OUTPUT);
+    offload_set_long_out(fix, "btrfs", "subvolume", "",
+                         "ID 256 gen 1 top level 5 path home\n",
+                         FS_BTRFS_MAX_LIST);
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "PodFsBtrfsModule: *'balance' 'status'*more than*");
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "PodFsBtrfsModule: *'subvolume' 'list'*more than*");
+    for (i = 2; i <= 3; i++)
+    {
+        pod_source_work_kick(m->poll_work);
+        g_assert_true(offload_wait_count(NULL, fix, "btrfs", "subvolume", i,
+                                        5000));
+        offload_pump(NULL, 500);
+    }
+    g_test_assert_expected_messages();
+    g_assert_cmpuint(log.names->len, ==, 0);
+    g_assert_true(m->last_balance_running);
+
+    offload_set_out(fix, "btrfs", "balance", "No balance found\n");
+    offload_set_out(fix, "btrfs", "subvolume",
+                    "ID 256 gen 1 top level 5 path home\n");
+    pod_source_work_kick(m->poll_work);
+    g_assert_true(offload_wait_count(NULL, fix, "btrfs", "subvolume", 4, 3000));
+    offload_pump(NULL, 300);
+    offload_assert_names(&log, expect);
+    btrfs_stop_free(m, &log, fix);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -509,5 +570,7 @@ main(int argc, char *argv[])
                     test_btrfs_restart_nested);
     g_test_add_func("/fs_btrfs/offload/device-brackets",
                     test_btrfs_device_brackets);
+    g_test_add_func("/fs_btrfs/offload/answers-too-long",
+                    test_btrfs_answers_too_long);
     return g_test_run();
 }

@@ -499,6 +499,19 @@ offload_assert_names(OffloadLog *log, const gchar *const *expect)
     }
 }
 
+/* Answers with @head and then @line until that is more than @bytes. */
+static inline void
+offload_set_long_out(OffloadFix *fix, const gchar *prog, const gchar *cmd,
+                     const gchar *head, const gchar *line, gsize bytes)
+{
+    GString *text = g_string_new(head);
+
+    while (text->len <= bytes)
+        g_string_append(text, line);
+    offload_set_out(fix, prog, cmd, text->str);
+    g_string_free(text, TRUE);
+}
+
 /*
  * A handler that, on the first event of a name, stops the source, starts it
  * again and turns the loop until the new poll is over, as the engine's

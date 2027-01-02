@@ -938,6 +938,7 @@ Two variations, for a caller handed its work by somebody else:
 
 - =POD_SUBPROCESS_NO_TIMEOUT= as =timeout_ms= sets no deadline at all (=0= already means the default). The process group is still made.
 - =pod_subprocess_run_sync_capped()= also takes a bound on the output kept, checked as it accumulates: at the bound the child's group is killed and the call returns what it kept, flagged =truncated=. Use it for a command somebody else wrote, whose output has no natural size; distrobox's =exec= and =shell->exec= do, at 256 MiB, and report =truncated= (VENTURE #910).
+- =pod_subprocess_run_async_capped()= (since 1.13.0) is the asynchronous form with such a bound, and takes a cancellable. There a run that reaches it /fails/, with =POD_ERROR_SUBPROCESS_OUTPUT=.
 - =pod_subprocess_run_sync_full()= takes a =repair_utf8= flag. The plain forms fail on output that is not valid UTF-8, as =g_subprocess_communicate_utf8()= did; with the flag it is replaced with U+FFFD instead, which is right for a command line a user wrote, where the bytes are the answer. The distrobox module's =exec= uses it.
 
 Pick a timeout that matches the work. =POD_SUBPROCESS_DEFAULT_TIMEOUT_MS= (5s) suits a local query; a module doing real remote work should define its own, as the acme module does with =ACME_TIMEOUT_MS=.
@@ -1040,6 +1041,10 @@ g_clear_pointer(&self->work, pod_source_work_unref);
 *A poll of several requests* asks for the next one from the callback of the one before. The run is over when a callback returns without having asked for another; until then a kick waits. =fs_btrfs= goes through five programs that way. Where nothing is raised between the requests, one function that makes all of them is simpler.
 
 *A program* is asked with =pod_source_work_program()=, from the same places. Its callback gets the output and the exit status; a non-zero status is an answer and not an =error=.
+
+*What a program may write has a limit*, stdout and stderr together: =POD_SOURCE_WORK_MAX_OUTPUT=, 256 KiB, for one that answers with a status, which the callback can go through on the loop. One that answers with a list gets a limit of its own as an argument, and the list is gone through in a =pod_source_work_call()= asked for from the callback: that is what =fs_zfs= does with snapshots and =fs_btrfs= with subvolumes. A program that writes more is killed, and the callback gets =POD_ERROR_SUBPROCESS_OUTPUT= and nothing of what there was. Compared with the last answer, half a list says that the other half has been deleted. So do not take that error for an empty answer either. It is logged once, with the command, until the same command has answered again.
+
+*Events come last.* Store the new answer in the module before raising the first event, and compare with the old one from a local reference. A handler of that event can turn the loop, and stop the source and start it again in there; then a whole poll has compared and stored in the meantime. Otherwise it raises the same events again, and frees the old answer under the comparison.
 
 *What a run keeps in the module* (which step it is at, say) belongs to that run only until the source is stopped, and a handler of an event that the callback raises can stop the source and start it again. =pod_source_work_call()= does nothing then, but a field of the module is already the new run's. So after raising events, compare =work= with =self->work= before touching such a field.
 

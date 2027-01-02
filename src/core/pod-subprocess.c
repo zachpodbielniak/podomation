@@ -78,6 +78,7 @@ typedef struct _RunState
     /* The capped path (max_output > 0) reads the pipes itself. */
     gsize         max_output;
     gboolean      truncated;
+    gboolean      cut_is_error;
     GByteArray   *out_buf;
     GByteArray   *err_buf;
     guint         open_reads;
@@ -472,8 +473,18 @@ on_capped_waited(GObject      *source_object,
         return;
     }
 
-    out = g_bytes_new(state->out_buf->data, state->out_buf->len);
-    err = g_bytes_new(state->err_buf->data, state->err_buf->len);
+    if (state->truncated && state->cut_is_error)
+    {
+        g_task_return_new_error(task, POD_ERROR, POD_ERROR_SUBPROCESS_OUTPUT,
+                                "child process wrote more than %"
+                                G_GSIZE_FORMAT " bytes and was killed with "
+                                "its process group", state->max_output);
+        g_object_unref(task);
+        return;
+    }
+
+    out = g_byte_array_free_to_bytes(g_steal_pointer(&state->out_buf));
+    err = g_byte_array_free_to_bytes(g_steal_pointer(&state->err_buf));
 
     result = g_new0(RunResult, 1);
     ok = bytes_to_text(out, state->repair_utf8, &result->stdout_text,
@@ -646,6 +657,7 @@ run_async_internal(const gchar *const  *argv,
                    guint                timeout_ms,
                    gboolean             repair_utf8,
                    gsize                max_output,
+                   gboolean             cut_is_error,
                    GCancellable        *cancellable,
                    GAsyncReadyCallback  callback,
                    gpointer             user_data)
@@ -703,6 +715,7 @@ run_async_internal(const gchar *const  *argv,
     state->io_cancellable = g_cancellable_new();
     state->repair_utf8 = repair_utf8;
     state->max_output = max_output;
+    state->cut_is_error = cut_is_error;
     g_task_set_task_data(task, state, run_state_unref);
 
     /*
@@ -789,8 +802,24 @@ pod_subprocess_run_async(const gchar *const  *argv,
 {
     g_return_if_fail(argv != NULL && argv[0] != NULL);
 
-    run_async_internal(argv, NULL, stdin_text, timeout_ms, FALSE, 0, cancellable,
-                       callback, user_data);
+    run_async_internal(argv, NULL, stdin_text, timeout_ms, FALSE, 0, FALSE,
+                       cancellable, callback, user_data);
+}
+
+void
+pod_subprocess_run_async_capped(const gchar *const  *argv,
+                                const gchar         *stdin_text,
+                                guint                timeout_ms,
+                                gsize                max_output_bytes,
+                                GCancellable        *cancellable,
+                                GAsyncReadyCallback  callback,
+                                gpointer             user_data)
+{
+    g_return_if_fail(argv != NULL && argv[0] != NULL);
+
+    run_async_internal(argv, NULL, stdin_text, timeout_ms, FALSE,
+                       max_output_bytes, TRUE, cancellable, callback,
+                       user_data);
 }
 
 static gboolean
@@ -950,7 +979,7 @@ run_sync_internal(const gchar *const  *argv,
     g_main_context_push_thread_default(context);
 
     run_async_internal(argv, envp, stdin_text, timeout_ms, repair_utf8,
-                       max_output_bytes, NULL, on_sync_done, &ctx);
+                       max_output_bytes, FALSE, NULL, on_sync_done, &ctx);
 
     while (!ctx.done)
         g_main_context_iteration(context, TRUE);

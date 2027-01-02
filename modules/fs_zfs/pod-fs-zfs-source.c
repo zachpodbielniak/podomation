@@ -407,96 +407,162 @@ check_pool_state(PodFsZfsModule *self, const gchar *output)
     g_strfreev(lines);
 }
 
-static void
-check_snapshots(PodFsZfsModule *self, const gchar *output)
+/*
+ * The lines of one answer, name and creation. They are pieces of @text, and
+ * @set has the same ones: a list of 100,000 is three allocations, and is let
+ * go as fast on the loop.
+ */
+struct _ZfsSnapshots
 {
-    g_autofree gchar      *text  = NULL;
-    g_autoptr(GHashTable)  known = NULL;
-    g_autoptr(GPtrArray)   last  = NULL;
-    g_autoptr(GPtrArray)   current_snapshots = NULL;
-    gchar                **lines;
-    guint                  i;
+    gint        ref_count;
+    gchar      *text;
+    GPtrArray  *lines;
+    GHashTable *set;
+};
 
-    if (output == NULL)
+ZfsSnapshots *
+pod_fs_zfs_snapshots_ref(ZfsSnapshots *self)
+{
+    g_atomic_int_inc(&self->ref_count);
+    return self;
+}
+
+void
+pod_fs_zfs_snapshots_unref(ZfsSnapshots *self)
+{
+    if (!g_atomic_int_dec_and_test(&self->ref_count))
         return;
 
-    text  = g_strdup(output);
-    lines = g_strsplit(g_strstrip(text), "\n", -1);
+    g_hash_table_unref(self->set);
+    g_ptr_array_unref(self->lines);
+    g_free(self->text);
+    g_free(self);
+}
 
-    current_snapshots = g_ptr_array_new_with_free_func(g_free);
+/* What the comparison gets (@text, @last), and what it gives (the rest, and
+ * @last again). */
+typedef struct
+{
+    gchar        *text;     /* what the command answered */
+    ZfsSnapshots *last;     /* (nullable) */
+    ZfsSnapshots *now;
+    GPtrArray    *fresh;    /* lines of @now that @last has not */
+} SnapshotPoll;
 
-    for (i = 0; lines[i] != NULL && lines[i][0] != '\0'; i++)
-        g_ptr_array_add(current_snapshots, g_strdup(lines[i]));
+static void
+snapshot_poll_free(gpointer data)
+{
+    SnapshotPoll *poll = data;
 
-    last = g_steal_pointer(&self->last_snapshots);
-    self->last_snapshots = g_ptr_array_ref(current_snapshots);
+    g_clear_pointer(&poll->fresh, g_ptr_array_unref);
+    g_clear_pointer(&poll->now, pod_fs_zfs_snapshots_unref);
+    g_clear_pointer(&poll->last, pod_fs_zfs_snapshots_unref);
+    g_free(poll->text);
+    g_free(poll);
+}
 
-    /* Compare with last known snapshots to detect new ones */
-    if (last != NULL)
+/* On a thread: reads the list and finds what is new in it. */
+static gpointer
+compare_snapshots(gpointer data, GCancellable *cancellable, GError **error)
+{
+    SnapshotPoll *job  = data;
+    SnapshotPoll *poll = g_new0(SnapshotPoll, 1);
+    ZfsSnapshots *now  = g_new0(ZfsSnapshots, 1);
+    gchar        *line;
+    gchar        *next;
+    guint         i;
+
+    (void)cancellable;
+    (void)error;
+
+    now->ref_count = 1;
+    now->text      = g_steal_pointer(&job->text);
+    now->lines     = g_ptr_array_new();
+    now->set       = g_hash_table_new(g_str_hash, g_str_equal);
+    poll->now      = now;
+    poll->last     = g_steal_pointer(&job->last);
+    poll->fresh    = g_ptr_array_new();
+
+    for (line = g_strstrip(now->text); line != NULL && line[0] != '\0';
+         line = next)
     {
-        /* By name: a pool can have thousands, and this is the loop. */
-        known = g_hash_table_new(g_str_hash, g_str_equal);
-        for (i = 0; i < last->len; i++)
-            g_hash_table_add(known, g_ptr_array_index(last, i));
-
-        for (i = 0; i < current_snapshots->len; i++)
-        {
-            const gchar *snap_line;
-
-            snap_line = g_ptr_array_index(current_snapshots, i);
-
-            if (!g_hash_table_contains(known, snap_line))
-            {
-                /* New snapshot detected */
-                gchar **snap_fields;
-                gchar **name_parts;
-                GVariantBuilder builder;
-                const gchar *snap_name;
-                const gchar *creation;
-                const gchar *dataset;
-                const gchar *pool;
-
-                snap_fields = g_strsplit(snap_line, "\t", 2);
-                if (g_strv_length(snap_fields) < 2)
-                {
-                    g_strfreev(snap_fields);
-                    continue;
-                }
-
-                snap_name = snap_fields[0];
-                creation = snap_fields[1];
-
-                /* Extract dataset and pool from name (pool/dataset@snap) */
-                name_parts = g_strsplit(snap_name, "/", 2);
-                pool = (name_parts[0] != NULL) ? name_parts[0] : "";
-                dataset = snap_name; /* full dataset@snap path */
-
-                g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
-                g_variant_builder_add(&builder, "{sv}", "pool",
-                    pod_variant_new_string_lossy(pool));
-                g_variant_builder_add(&builder, "{sv}", "dataset",
-                    pod_variant_new_string_lossy(dataset));
-                g_variant_builder_add(&builder, "{sv}", "snapshot_name",
-                    pod_variant_new_string_lossy(snap_name));
-                g_variant_builder_add(&builder, "{sv}", "creation_time",
-                    pod_variant_new_string_lossy(creation));
-
-                emit_event(self, "on_snapshot",
-                           g_variant_builder_end(&builder));
-
-                g_strfreev(name_parts);
-                g_strfreev(snap_fields);
-            }
-        }
+        next = strchr(line, '\n');
+        if (next != NULL)
+            *next++ = '\0';
+        if (line[0] == '\0')
+            break;
+        g_ptr_array_add(now->lines, line);
+        g_hash_table_add(now->set, line);
     }
 
-    g_strfreev(lines);
+    for (i = 0; poll->last != NULL && i < now->lines->len; i++)
+    {
+        if (!g_hash_table_contains(poll->last->set,
+                                   g_ptr_array_index(now->lines, i)))
+            g_ptr_array_add(poll->fresh, g_ptr_array_index(now->lines, i));
+    }
+
+    return poll;
+}
+
+/* A line is "pool/dataset@snapshot<tab>creation". */
+static void
+emit_snapshot(PodFsZfsModule *self, const gchar *line)
+{
+    g_auto(GStrv)     fields = g_strsplit(line, "\t", 2);
+    g_autofree gchar *pool   = NULL;
+    GVariantBuilder   builder;
+
+    if (g_strv_length(fields) < 2)
+        return;
+
+    pool = g_strndup(fields[0], strcspn(fields[0], "/"));
+
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&builder, "{sv}", "pool",
+        pod_variant_new_string_lossy(pool));
+    /* The full dataset@snapshot, as it always was. */
+    g_variant_builder_add(&builder, "{sv}", "dataset",
+        pod_variant_new_string_lossy(fields[0]));
+    g_variant_builder_add(&builder, "{sv}", "snapshot_name",
+        pod_variant_new_string_lossy(fields[0]));
+    g_variant_builder_add(&builder, "{sv}", "creation_time",
+        pod_variant_new_string_lossy(fields[1]));
+
+    emit_event(self, "on_snapshot", g_variant_builder_end(&builder));
+}
+
+static void
+snapshots_compared(PodSourceWork *work,
+                   gpointer       result,
+                   const GError  *error,
+                   gpointer       owner)
+{
+    PodFsZfsModule *self = owner;
+    SnapshotPoll   *poll = result;
+    guint           i;
+
+    (void)work;
+
+    /* The thread could not be started: the next poll tries again. */
+    if (error != NULL)
+    {
+        g_warning("FsZfsModule: snapshots not compared: %s", error->message);
+        return;
+    }
+
+    g_clear_pointer(&self->last_snapshots, pod_fs_zfs_snapshots_unref);
+    self->last_snapshots = pod_fs_zfs_snapshots_ref(poll->now);
+
+    for (i = 0; i < poll->fresh->len; i++)
+        emit_snapshot(self, g_ptr_array_index(poll->fresh, i));
 }
 
 /*
  * One poll is two commands: the pool, then its snapshots, whether or not
  * the pool answered. Each is compared with what it answered last before the
- * next one is asked, so the events come out in that order.
+ * next one is asked, so the events come out in that order. The snapshots
+ * are compared on a thread, as there can be very many.
  */
 static gchar *
 pool_state_cmdline(PodFsZfsModule *self)
@@ -528,6 +594,7 @@ static void
 poll_command(PodFsZfsModule   *self,
              PodSourceWork    *work,
              const gchar      *cmdline,
+             gsize             max_output,
              PodSourceWorkRan  ran)
 {
     const gchar      *argv[4] = { "/bin/sh", "-c", NULL, NULL };
@@ -537,14 +604,17 @@ poll_command(PodFsZfsModule   *self,
     wrapped = pod_fs_zfs_wrap_cmdline(self, cmdline);
     argv[2] = wrapped;
 
-    pod_source_work_program(work, argv, self->command_timeout_ms, ran);
+    pod_source_work_program(work, argv, self->command_timeout_ms,
+                            max_output, ran);
 }
 
 static void
 warn_if_not_run(PodFsZfsModule *self, const gchar *cmdline,
                 const GError *error)
 {
-    if (error != NULL)
+    /* One that wrote too much has been logged, and is not each time. */
+    if (error != NULL &&
+        !g_error_matches(error, POD_ERROR, POD_ERROR_SUBPROCESS_OUTPUT))
         g_warning("FsZfsModule: failed to run '%s' on %s: %s",
                   cmdline, pod_remote_describe(self->host), error->message);
 }
@@ -558,10 +628,21 @@ on_snapshots(PodSourceWork *work,
 {
     PodFsZfsModule   *self    = owner;
     g_autofree gchar *cmdline = snapshots_cmdline(self);
+    SnapshotPoll     *job;
 
-    (void)work;
     warn_if_not_run(self, cmdline, error);
-    check_snapshots(self, exit_status == 0 ? stdout_text : NULL);
+
+    /* Nothing is known to have changed. */
+    if (stdout_text == NULL || exit_status != 0)
+        return;
+
+    job       = g_new0(SnapshotPoll, 1);
+    job->text = g_strdup(stdout_text);
+    if (self->last_snapshots != NULL)
+        job->last = pod_fs_zfs_snapshots_ref(self->last_snapshots);
+
+    pod_source_work_call(work, compare_snapshots, job, snapshot_poll_free,
+                         snapshots_compared, snapshot_poll_free);
 }
 
 static void
@@ -578,7 +659,7 @@ on_pool_state(PodSourceWork *work,
     warn_if_not_run(self, cmdline, error);
     check_pool_state(self, exit_status == 0 ? stdout_text : NULL);
 
-    poll_command(self, work, next, on_snapshots);
+    poll_command(self, work, next, FS_ZFS_MAX_LIST, on_snapshots);
 }
 
 static void
@@ -587,7 +668,7 @@ poll_begin(PodSourceWork *work, gpointer owner)
     PodFsZfsModule   *self    = owner;
     g_autofree gchar *cmdline = pool_state_cmdline(self);
 
-    poll_command(self, work, cmdline, on_pool_state);
+    poll_command(self, work, cmdline, 0, on_pool_state);
 }
 
 static gboolean

@@ -21,6 +21,18 @@
  */
 #define FS_ZFS_COMMAND_TIMEOUT_MS (30000)
 
+/*
+ * What `zfs list` may answer, in bytes. A snapshot is its name, 10 digits
+ * and 2 more: 8 MiB are 100,000 snapshots with names of 70 characters.
+ */
+#define FS_ZFS_MAX_LIST (8 * 1024 * 1024)
+
+/* The snapshots of one answer. Nobody changes them once they are made. */
+typedef struct _ZfsSnapshots ZfsSnapshots;
+
+ZfsSnapshots *pod_fs_zfs_snapshots_ref  (ZfsSnapshots *self);
+void          pod_fs_zfs_snapshots_unref(ZfsSnapshots *self);
+
 struct _PodFsZfsModule
 {
     PodModule parent_instance;
@@ -49,7 +61,7 @@ struct _PodFsZfsModule
     guint          command_timeout_ms; /* of each of its commands */
     gchar    *last_pool_state;        /* cached pool state for change detection */
     guint     last_capacity;          /* cached capacity percentage */
-    GPtrArray *last_snapshots;        /* cached snapshot list for change detection */
+    ZfsSnapshots *last_snapshots;     /* cached snapshot list for change detection */
     gboolean  running;
 };
 

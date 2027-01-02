@@ -58,6 +58,8 @@ every other pod.
 
 A poll is =scrub status=, =balance status=, =device stats=, =filesystem usage= and =subvolume list=, one after the other, each with 30 seconds and none of them on the engine's loop. The events come in that order. One poll runs at a time; a tick of the timer while one is out starts another when it is over. =start()= does not wait for the first poll, which raises nothing: it is what the next one is compared with. A command that fails or takes too long changes nothing that is remembered and the rest of the poll goes on, except that a =balance status= without an answer counts as "no balance is running", as it always has. Stopping the source kills the command that is out.
 
+A command may write 256 KiB, and =subvolume list= 8 MiB: that is 100,000 subvolumes with paths of 40 characters, and half as many with paths of 120. One that writes more is killed and nothing of its answer is used, so no subvolume is reported as deleted and no balance as complete by it. For a list that stays longer than that there are no =on_subvolume_created= and =on_subvolume_deleted= events at all. A warning with the command is logged once, and again only after it has fitted in between.
+
 The handlers still run their command on the loop, up to 30 seconds.
 
 Bind through the *pod* name; =fs_btrfs->start_scrub(...)= resolves to whichever

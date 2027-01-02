@@ -166,7 +166,7 @@ audio_got_sink(PodSourceWork *work,
     self->query_sink = g_strdup(stdout_text != NULL ? stdout_text : "");
     g_strstrip(self->query_sink);
 
-    pod_source_work_program(work, argv, self->query_timeout_ms,
+    pod_source_work_program(work, argv, self->query_timeout_ms, 0,
                             audio_got_volume);
 }
 
@@ -176,7 +176,7 @@ audio_query_begin(PodSourceWork *work, gpointer owner)
     static const gchar *const argv[] = { "pactl", "get-default-sink", NULL };
     PodAudioModule *self = owner;
 
-    pod_source_work_program(work, argv, self->query_timeout_ms,
+    pod_source_work_program(work, argv, self->query_timeout_ms, 0,
                             audio_got_sink);
 }
 

@@ -9,6 +9,7 @@
 
 #include "pod-source-work.h"
 #include "pod-subprocess.h"
+#include "pod-error.h"
 
 /**
  * SECTION:pod-source-work
@@ -35,6 +36,8 @@ struct _PodSourceWork
     gboolean            running;      /* a run is out */
     gboolean            stepping;     /* ... and has asked for a step */
     gboolean            again;        /* kicked meanwhile */
+    GHashTable         *cut;          /* (nullable): programs that wrote too
+                                       * much last time, and that was logged */
 };
 
 G_DEFINE_BOXED_TYPE(PodSourceWork, pod_source_work,
@@ -79,6 +82,7 @@ pod_source_work_unref(PodSourceWork *self)
     if (!g_atomic_int_dec_and_test(&self->ref_count))
         return;
 
+    g_clear_pointer(&self->cut, g_hash_table_unref);
     g_weak_ref_clear(&self->owner);
     g_object_unref(self->cancellable);
     g_main_context_unref(self->context);
@@ -303,7 +307,32 @@ typedef struct
 {
     PodSourceWork    *work;
     PodSourceWorkRan  ran;
+    gchar            *name;
 } WorkProgram;
+
+/*
+ * Says once that a program wrote too much, and again only after it has
+ * answered: a pool that has grown over the limit is over it at every poll.
+ */
+static void
+work_log_cut(PodSourceWork *self, GObject *owner, const gchar *name,
+             const GError *error)
+{
+    if (!g_error_matches(error, POD_ERROR, POD_ERROR_SUBPROCESS_OUTPUT))
+    {
+        if (error == NULL && self->cut != NULL)
+            g_hash_table_remove(self->cut, name);
+        return;
+    }
+
+    if (self->cut == NULL)
+        self->cut = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                          NULL);
+    if (g_hash_table_add(self->cut, g_strdup(name)))
+        g_warning("%s: '%s': %s. Its answer is not used. This is logged once "
+                  "until it is short enough",
+                  G_OBJECT_TYPE_NAME(owner), name, error->message);
+}
 
 static void
 on_program_done(GObject      *source_object,
@@ -316,6 +345,7 @@ on_program_done(GObject      *source_object,
     g_autoptr(GObject)        owner   = NULL;
     g_autoptr(GError)         error   = NULL;
     g_autofree gchar         *text    = NULL;
+    g_autofree gchar         *name    = program->name;
     gint                      status  = -1;
 
     (void)source_object;
@@ -325,7 +355,10 @@ on_program_done(GObject      *source_object,
 
     owner = work_step_end(self);
     if (owner != NULL)
+    {
+        work_log_cut(self, owner, name, error);
         ran(self, text, status, error, owner);
+    }
 
     work_go_on(self);
 }
@@ -334,6 +367,7 @@ void
 pod_source_work_program(PodSourceWork       *self,
                         const gchar *const  *argv,
                         guint                timeout_ms,
+                        gsize                max_output_bytes,
                         PodSourceWorkRan     ran)
 {
     WorkProgram *program;
@@ -348,11 +382,16 @@ pod_source_work_program(PodSourceWork       *self,
     program       = g_new0(WorkProgram, 1);
     program->work = pod_source_work_ref(self);
     program->ran  = ran;
+    program->name = g_strjoinv(" ", (gchar **)argv);
+
+    if (max_output_bytes == 0)
+        max_output_bytes = POD_SOURCE_WORK_MAX_OUTPUT;
 
     /* Its deadline and its answer go to the context that is pushed. */
     g_main_context_push_thread_default(self->context);
-    pod_subprocess_run_async(argv, NULL, timeout_ms, self->cancellable,
-                             on_program_done, program);
+    pod_subprocess_run_async_capped(argv, NULL, timeout_ms, max_output_bytes,
+                                    self->cancellable, on_program_done,
+                                    program);
     g_main_context_pop_thread_default(self->context);
 }
 

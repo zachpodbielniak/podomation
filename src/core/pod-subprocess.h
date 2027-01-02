@@ -216,6 +216,34 @@ void pod_subprocess_run_async(const gchar *const  *argv,
                               gpointer             user_data);
 
 /**
+ * pod_subprocess_run_async_capped:
+ * @argv: (array zero-terminated=1): NULL-terminated command and arguments
+ * @stdin_text: (nullable): text to write to the child's stdin, or %NULL
+ * @timeout_ms: as for pod_subprocess_run_async()
+ * @max_output_bytes: the most stdout and stderr together may hold; 0 for
+ *   no bound
+ * @cancellable: (nullable): as for pod_subprocess_run_async()
+ * @callback: (scope async): as for pod_subprocess_run_async()
+ * @user_data: user data for @callback
+ *
+ * pod_subprocess_run_async() with a bound on what is kept. A child that
+ * writes more is killed with its process group, and the run fails with
+ * %POD_ERROR_SUBPROCESS_OUTPUT: what there was of the answer is not given,
+ * as half a list reads like a whole one.
+ *
+ * Collect the outcome with pod_subprocess_run_finish().
+ *
+ * Since: 1.13.0
+ */
+void pod_subprocess_run_async_capped(const gchar *const  *argv,
+                                     const gchar         *stdin_text,
+                                     guint                timeout_ms,
+                                     gsize                max_output_bytes,
+                                     GCancellable        *cancellable,
+                                     GAsyncReadyCallback  callback,
+                                     gpointer             user_data);
+
+/**
  * pod_subprocess_run_finish:
  * @result: the #GAsyncResult passed to the callback
  * @stdout_text: (out) (optional) (nullable): child stdout, or %NULL to discard
@@ -224,7 +252,8 @@ void pod_subprocess_run_async(const gchar *const  *argv,
  *   terminated by a signal; %NULL to ignore
  * @error: (out) (optional): return location for a #GError
  *
- * Completes a pod_subprocess_run_async() call. A child killed for
+ * Completes a pod_subprocess_run_async() call, or a
+ * pod_subprocess_run_async_capped() one. A child killed for
  * exceeding its budget -- with its process group, and reaped before the
  * callback runs -- fails with %POD_ERROR_SUBPROCESS_TIMEOUT.
  *

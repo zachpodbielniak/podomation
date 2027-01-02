@@ -417,7 +417,7 @@ pod_fs_btrfs_module_finalize(GObject *object)
         g_hash_table_unref(self->last_device_stats);
 
     if (self->last_subvolumes != NULL)
-        g_ptr_array_unref(self->last_subvolumes);
+        pod_fs_btrfs_subvolumes_unref(self->last_subvolumes);
 
     G_OBJECT_CLASS(pod_fs_btrfs_module_parent_class)->finalize(object);
 }

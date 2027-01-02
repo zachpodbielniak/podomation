@@ -417,7 +417,7 @@ pod_fs_zfs_module_finalize(GObject *object)
     g_free(self->last_pool_state);
 
     if (self->last_snapshots != NULL)
-        g_ptr_array_unref(self->last_snapshots);
+        pod_fs_zfs_snapshots_unref(self->last_snapshots);
 
     G_OBJECT_CLASS(pod_fs_zfs_module_parent_class)->finalize(object);
 }

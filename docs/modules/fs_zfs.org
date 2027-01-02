@@ -62,6 +62,8 @@ every other pod. Use a key or an agent.
 
 A poll is =zpool list= and then =zfs list=, each with 30 seconds and neither on the engine's loop. The events come in that order. One poll runs at a time; a tick of the timer while one is out starts another when it is over. =start()= does not wait for the first poll, which raises nothing: it is what the next one is compared with. So an event from =zpool events= can come before it has been answered. A command that fails or takes too long changes nothing that is remembered, and =zfs list= is run also when =zpool list= failed. Stopping the source kills the command that is out.
 
+=zpool list= may write 256 KiB and =zfs list= 8 MiB: that is 100,000 snapshots with names of 70 characters (=pool/dataset@snapshot=). One that writes more is killed and nothing of its answer is used. For a list that stays longer than that there are no =on_snapshot= events. A warning with the command is logged once, and again only after it has fitted in between.
+
 The handlers still run their command on the loop, up to 30 seconds.
 
 Bind through the *pod* name. =fs_zfs->start_scrub(...)= resolves to whichever

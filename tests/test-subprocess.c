@@ -483,7 +483,8 @@ on_cancel_run_done(GObject      *source_object,
 
 /* Runs @script with sh; its $1 is the file to leave a pid in. */
 static void
-cancel_run_start(CancelRun *run, const gchar *script, guint timeout_ms)
+cancel_run_start_capped(CancelRun *run, const gchar *script, guint timeout_ms,
+                        gsize max_output)
 {
     const gchar *argv[6];
 
@@ -499,8 +500,19 @@ cancel_run_start(CancelRun *run, const gchar *script, guint timeout_ms)
     argv[3] = "sh";
     argv[4] = run->pid_file;
     argv[5] = NULL;
-    pod_subprocess_run_async(argv, NULL, timeout_ms, run->cancellable,
-                             on_cancel_run_done, run);
+    if (max_output > 0)
+        pod_subprocess_run_async_capped(argv, NULL, timeout_ms, max_output,
+                                        run->cancellable, on_cancel_run_done,
+                                        run);
+    else
+        pod_subprocess_run_async(argv, NULL, timeout_ms, run->cancellable,
+                                 on_cancel_run_done, run);
+}
+
+static void
+cancel_run_start(CancelRun *run, const gchar *script, guint timeout_ms)
+{
+    cancel_run_start_capped(run, script, timeout_ms, 0);
 }
 
 /* Turns the loop until the answer is there. */
@@ -740,6 +752,164 @@ test_subprocess_ends_inside_the_cancel(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test: a bound on the output of the asynchronous form                 */
+/* ------------------------------------------------------------------ */
+
+#define CAP (64 * 1024)
+
+/* Up to the bound it is as without one; one byte more is an error. */
+static void
+test_subprocess_capped_async(void)
+{
+    static const struct { const gchar *script; gsize length; } runs[] = {
+        { "head -c 65536 /dev/zero | tr '\\0' x; exit 3", CAP },
+        { "head -c 65537 /dev/zero | tr '\\0' x", 0 },
+        { "head -c 65537 /dev/zero | tr '\\0' x >&2", 0 },
+        { "head -c 40000 /dev/zero | tr '\\0' x; "
+          "head -c 40000 /dev/zero | tr '\\0' x >&2", 0 },
+        /* Cut inside a character: what it says is that it was cut. */
+        { "printf x; while :; do printf '\\303\\244\\303\\244'; done", 0 }
+    };
+    guint i;
+
+    for (i = 0; i < G_N_ELEMENTS(runs); i++)
+    {
+        CancelRun run;
+
+        g_test_message("%s", runs[i].script);
+        cancel_run_start_capped(&run, runs[i].script, 30000, CAP);
+        cancel_run_wait(&run, 20000);
+        if (runs[i].length > 0)
+        {
+            g_assert_no_error(run.error);
+            g_assert_cmpuint(strlen(run.text), ==, runs[i].length);
+        }
+        else
+        {
+            g_assert_error(run.error, POD_ERROR, POD_ERROR_SUBPROCESS_OUTPUT);
+            g_assert_null(run.text);
+        }
+        cancel_run_clear(&run);
+    }
+}
+
+/* Writes for ever, and has somebody beside it; neither minds SIGTERM. */
+#define CAPPED_GROUP_SCRIPT \
+    "trap '' TERM; sleep 3600 & echo $! > \"$1\"; "
+
+/* The bound, and a cancel before it, from the loop and from a thread. */
+static void
+test_subprocess_capped_kills_the_group(void)
+{
+    guint i;
+
+    for (i = 0; i < 3; i++)
+    {
+        CancelRun run;
+        pid_t     beside;
+        pid_t     pgrp;
+
+        cancel_run_start_capped(&run, i == 0
+                                ? CAPPED_GROUP_SCRIPT "sleep 0.5; yes"
+                                : CAPPED_GROUP_SCRIPT "echo some; sleep 3600",
+                                60000, CAP);
+        beside = read_pid_file(run.pid_file);
+        g_assert_cmpint(beside, >, 1);
+        pgrp = getpgid(beside);
+        g_assert_cmpint(pgrp, >, 1);
+        g_assert_cmpint(pgrp, !=, getpgrp());
+
+        if (i == 1)
+            g_cancellable_cancel(run.cancellable);
+        else if (i == 2)
+            g_thread_join(g_thread_new("cancel", cancel_thread,
+                                       run.cancellable));
+        if (i > 0)
+        {
+            /* Before the loop turns. */
+            g_assert_true(group_gone_within(pgrp, 1000));
+            g_assert_false(run.finished);
+        }
+        cancel_run_wait(&run, 10000);
+        g_assert_true(group_gone_within(pgrp, 1000));
+        if (i == 0)
+            g_assert_error(run.error, POD_ERROR, POD_ERROR_SUBPROCESS_OUTPUT);
+        else
+            g_assert_error(run.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+        g_assert_null(run.text);
+        cancel_run_clear(&run);
+    }
+}
+
+typedef struct
+{
+    GCancellable *cancellable;
+    guint         after_us;
+} CancelLater;
+
+static gpointer
+cancel_later_thread(gpointer data)
+{
+    CancelLater *later = data;
+
+    g_usleep(later->after_us);
+    g_cancellable_cancel(later->cancellable);
+    return NULL;
+}
+
+/* A cancel from a thread about when the bound is reached. Either may win,
+ * and the group is dead whichever it is. */
+static void
+test_subprocess_capped_cancel_at_the_bound(void)
+{
+    guint cancelled = 0;
+    guint cut       = 0;
+    guint step_us   = 400;
+    guint after_us  = 0;
+    guint i;
+
+    for (i = 0; i < 80; i++)
+    {
+        CancelRun   run;
+        CancelLater later;
+        GThread    *thread;
+        pid_t       beside;
+        pid_t       pgrp;
+
+        cancel_run_start_capped(&run, CAPPED_GROUP_SCRIPT "sleep 0.02; yes",
+                                60000, CAP);
+        beside = read_pid_file(run.pid_file);
+        g_assert_cmpint(beside, >, 1);
+        pgrp = getpgid(beside);
+        g_assert_cmpint(pgrp, >, 1);
+
+        later.cancellable = run.cancellable;
+        later.after_us    = after_us;
+        thread = g_thread_new("cancel", cancel_later_thread, &later);
+        cancel_run_wait(&run, 10000);
+        g_thread_join(thread);
+        g_assert_true(group_gone_within(pgrp, 1000));
+
+        /* Homes in on the moment: later when it was too early. */
+        if (g_error_matches(run.error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        {
+            cancelled++;
+            after_us += step_us;
+        }
+        else
+        {
+            g_assert_error(run.error, POD_ERROR, POD_ERROR_SUBPROCESS_OUTPUT);
+            cut++;
+            after_us -= MIN(after_us, step_us);
+        }
+        cancel_run_clear(&run);
+    }
+    g_test_message("%u cancelled, %u cut", cancelled, cut);
+    g_assert_cmpuint(cancelled, >, 0);
+    g_assert_cmpuint(cut, >, 0);
+}
+
+/* ------------------------------------------------------------------ */
 /* Test: invalid UTF-8 fails by default and is repaired on request      */
 /* ------------------------------------------------------------------ */
 
@@ -885,6 +1055,12 @@ main(int argc, char *argv[])
                     test_subprocess_cancel_leaves_the_pipe);
     g_test_add_func("/bounded-exec/ends-inside-the-cancel",
                     test_subprocess_ends_inside_the_cancel);
+    g_test_add_func("/bounded-exec/capped-async",
+                    test_subprocess_capped_async);
+    g_test_add_func("/bounded-exec/capped-kills-the-group",
+                    test_subprocess_capped_kills_the_group);
+    g_test_add_func("/bounded-exec/capped-cancel-at-the-bound",
+                    test_subprocess_capped_cancel_at_the_bound);
     g_test_add_func("/bounded-exec/repairs-utf8-on-request",
                     test_subprocess_repairs_utf8_on_request);
     g_test_add_func("/bounded-exec/no-timeout-waits",

@@ -11,6 +11,7 @@
  *   nothing is answered after a stop             /source-work/stop-*
  *   the owner is not kept, and not missed        /source-work/owner-gone
  *   errors reach the source                      /source-work/errors
+ *   a program that writes too much is one        /source-work/program-limit
  *   a stop in a callback ends it there           /source-work/stop-in-callback
  * The sources that use it have the same questions asked of them in
  * test-{audio,fs-btrfs,fs-zfs}-{gap,offload}.c.
@@ -496,7 +497,8 @@ begin_program(PodSourceWork *work, gpointer owner)
     };
     Probe *probe = probe_of(owner);
 
-    pod_source_work_program(work, argvs[probe->begins++ % 4], 800, probe_ran);
+    pod_source_work_program(work, argvs[probe->begins++ % 4], 800, 0,
+                            probe_ran);
 }
 
 /* Its output, its status, its deadline, and that it is not there. */
@@ -526,6 +528,65 @@ test_program(void)
     probe_clear(&probe, owner);
 }
 
+static void
+begin_long_answer(PodSourceWork *work, gpointer owner)
+{
+    /* The same program each time. How much it writes is in its environment. */
+    static const gchar *const argv[] = {
+        "sh", "-c", "head -c \"$POD_TEST_LENGTH\" /dev/zero | tr '\\0' x", NULL
+    };
+    Probe *probe = probe_of(owner);
+
+    probe->begins++;
+    pod_source_work_program(work, argv, 5000, probe->steps, probe_ran);
+}
+
+/*
+ * Too long four times, all right once, too long again: an error for each and
+ * two warnings. 0 is a limit too.
+ */
+static void
+test_program_limit(void)
+{
+    static const gchar *const lengths[] = {
+        "1001", "5000", "1000000", "1001", "3", "1001"
+    };
+    static const gboolean logged[] = { TRUE, FALSE, FALSE, FALSE, FALSE, TRUE };
+    g_autoptr(GMainContext) context = g_main_context_new();
+    Probe                   probe;
+    GObject                *owner;
+    guint                   i;
+
+    owner = probe_new(&probe, context, begin_long_answer, 1000, 0);
+    for (i = 0; i < G_N_ELEMENTS(lengths); i++)
+    {
+        g_setenv("POD_TEST_LENGTH", lengths[i], TRUE);
+        if (logged[i])
+            g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                                  "GObject: 'sh -c head*more than 1000 bytes*");
+        pod_source_work_kick(probe.work);
+        turn_until(context, &probe.answers, i + 1);
+        if (logged[i])
+            g_test_assert_expected_messages();
+    }
+    g_assert_cmpstr(probe.trace->str, ==,
+                    "[- -1 pod-error-quark][- -1 pod-error-quark]"
+                    "[- -1 pod-error-quark][- -1 pod-error-quark]"
+                    "[xxx 0 -][- -1 pod-error-quark]");
+    probe_clear(&probe, owner);
+
+    owner = probe_new(&probe, context, begin_long_answer, 0, 0);
+    g_setenv("POD_TEST_LENGTH", G_STRINGIFY(262145), TRUE);
+    G_STATIC_ASSERT(POD_SOURCE_WORK_MAX_OUTPUT == 262144);
+    g_test_expect_message("Podomation", G_LOG_LEVEL_WARNING,
+                          "*more than 262144 bytes*");
+    pod_source_work_kick(probe.work);
+    turn_until(context, &probe.answers, 1);
+    g_test_assert_expected_messages();
+    g_unsetenv("POD_TEST_LENGTH");
+    probe_clear(&probe, owner);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -541,5 +602,6 @@ main(int argc, char *argv[])
     g_test_add_func("/source-work/stop-in-callback", test_stop_in_callback);
     g_test_add_func("/source-work/owner-gone", test_owner_gone);
     g_test_add_func("/source-work/program", test_program);
+    g_test_add_func("/source-work/program-limit", test_program_limit);
     return g_test_run();
 }
